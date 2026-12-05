@@ -1,0 +1,439 @@
+#!/usr/bin/env bash
+# claude-local — run Claude Code against a model server on your own machine.
+#
+#   claude-local                       interactive, same as `claude`
+#   claude-local -p "fix calc.py" </dev/null
+#                                      one shot; outside a terminal add </dev/null,
+#                                      or Claude Code waits for standard input
+#   claude-local doctor                check everything, say what to do next
+#   claude-local setup                 write ~/.config/claude-local/config
+#   claude-local update | uninstall | --version
+#   anything else is passed to `claude` unchanged
+#
+# Settings, first match wins:
+#   1. environment: CLAUDE_LOCAL_BASE_URL, CLAUDE_LOCAL_API_KEY, CLAUDE_LOCAL_API_KEY_FILE, CLAUDE_LOCAL_MODEL
+#   2. ~/.config/claude-local/config   (base_url=, api_key=, api_key_file=, model=)
+#   3. auto-detect: a known local setup, then the usual local ports
+# Other switches: CLAUDE_LOCAL_MCP=1 (load connectors and plugin tools), CLAUDE_LOCAL_LANG=zh|en.
+#
+# Unofficial. Not affiliated with Anthropic; Anthropic does not support running
+# Claude Code against non-Claude models.
+set -euo pipefail
+
+VERSION="0.1.0"
+RAW="${CLAUDE_LOCAL_RAW:-https://raw.githubusercontent.com/miles990/claude-local/main}"
+CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/claude-local"
+CONFIG="$CONFIG_DIR/config"
+STATE_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/claude-local"
+MANIFEST="$STATE_DIR/install"
+PROBE_PORTS="${CLAUDE_LOCAL_PROBE_PORTS:-8080 1234 11434}"   # llama.cpp, LM Studio, Ollama
+# Size of Claude Code's opening prompt, measured by the author (Claude Code 2.1.337):
+# about 23K tokens without connectors, about 115K with a large set of them. Add what
+# Claude Code keeps free for output and compaction and you get the windows below;
+# under them it warns. 80000 is an estimate, 160000 was hit in practice.
+FIT_LEAN=80000
+FIT_FULL=160000
+
+# ---------- messages: one table, two languages ----------
+case "${CLAUDE_LOCAL_LANG:-${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}}" in zh*) ZH=1 ;; *) ZH=0 ;; esac
+fmt() {
+  if [ "$ZH" = 1 ]; then
+    case "$1" in
+      no_claude) echo '找不到 Claude Code（claude 指令）。先安裝：curl -fsSL https://claude.ai/install.sh | bash' ;;
+      no_config) echo '不知道要連哪一個模型伺服器：沒有設定，常見的本機埠（%s）也都沒有回應。先啟動你的模型伺服器，或跑 claude-local setup。' ;;
+      down) echo '連不上模型伺服器 %s，所以沒有啟動。先確認它有在跑；細節看 claude-local doctor。' ;;
+      not_served) echo '模型伺服器 %s 有回應，但現在沒有「%s」這個模型，所以沒有啟動。它現在有的：%s' ;;
+      using) echo '這次用本機的 %s（上下文 %sK）%s' ;;
+      using_unknown) echo '這次用本機的 %s（讀不到它一次能看多少，沒有告訴 Claude Code 上限，它會自己當成 100 萬）%s' ;;
+      note_lean) echo '；沒載連接器與外掛工具（要載：CLAUDE_LOCAL_MCP=1）' ;;
+      note_search_ar) echo '；內建的網頁搜尋關掉了，改用 agent-reach' ;;
+      note_search_none) echo '；沒有網頁搜尋' ;;
+      small_ctx) echo '這顆模型的上下文只有 %sK，Claude Code 光開場提示就約 %sK，很快會滿（一直整理前文、做不完）。' ;;
+      user_deny) echo '你自己給了 --disallowedTools，所以沒有替你關掉內建的網頁搜尋（它在本地模型上會出錯）；要關就把 WebSearch 加進你的清單。' ;;
+      user_append_file) echo '你給了 --append-system-prompt-file，所以沒有加「這是本地模型」那一句；問它是誰，它可能說自己是 Claude。' ;;
+      sys_who) echo '重要更正：這一段對話的回答來自使用者自己機器上的本地模型「%s」，透過 Claude Code 這個工具在跑；你不是 Claude，也不是 Anthropic 的任何模型。有人問你是哪個模型、哪個 LLM、是誰做的，直接回答你是本地模型「%s」，不需要為了回答這個去執行指令或查檔案。' ;;
+      sys_web_ar) echo '這裡沒有內建的網頁搜尋。要上網查，用 Bash 跑 agent-reach web search "關鍵字"（回 JSON），讀網頁用 agent-reach web read <網址>；agent-reach channels 列出其他可以查的網站。' ;;
+      sys_web_none) echo '這裡沒有網頁搜尋；已經知道網址時可以用 WebFetch 或 curl 讀那一頁。' ;;
+      d_title) echo 'claude-local %s 檢查' ;;
+      d_claude_ok) echo 'Claude Code：%s' ;;
+      d_claude_bad) echo 'Claude Code 沒裝 → curl -fsSL https://claude.ai/install.sh | bash' ;;
+      d_conf) echo '設定來源：%s；伺服器 %s；模型 %s' ;;
+      d_conf_bad) echo '找不到模型伺服器（沒有設定，埠 %s 也沒有回應）→ 啟動你的模型伺服器，或跑 claude-local setup' ;;
+      d_up) echo '伺服器有回應（%s/v1/models）' ;;
+      d_up_bad) echo '伺服器沒有回應（%s）→ 確認它有在跑、位址與金鑰對不對' ;;
+      d_served_bad) echo '伺服器現在沒有「%s」這個模型（它有的：%s）→ 載入它，或用 claude-local setup --model 換一個' ;;
+      d_msg) echo '對話來回成功（/v1/messages，%s 秒）' ;;
+      d_msg_bad) echo '對話來回失敗（/v1/messages 回 HTTP %s）→ 這個伺服器要支援 Anthropic 的 Messages 介面；看它的版本與說明' ;;
+      d_tool) echo '工具呼叫成功（模型回了 tool_use，%s 秒）' ;;
+      d_tool_bad) echo '工具呼叫失敗（HTTP %s，回應裡沒有 tool_use）→ Claude Code 靠工具做事；換一顆支援工具呼叫的模型，或打開伺服器的工具呼叫（例如 llama.cpp 的 --jinja）' ;;
+      d_ctx) echo '上下文 %sK' ;;
+      d_ctx_unknown) echo '讀不到上下文大小：Claude Code 會當成 100 萬，快滿的時候不會先整理前文 → 伺服器的 /v1/models 沒有報這個數字時無解，留意長對話' ;;
+      d_fit) echo '開場提示放得下（不載連接器約 23K token）' ;;
+      d_fit_bad) echo '上下文 %sK 太小，Claude Code 的開場提示加上它保留的空間放不下 → 把伺服器的上下文開到 %sK 以上' ;;
+      d_ar) echo 'agent-reach 有裝：模型可以用它上網搜尋（搜尋的關鍵字會送到外面的搜尋服務）' ;;
+      d_ar_bad) echo 'agent-reach 沒裝：模型沒辦法上網搜尋 → uv tool install https://github.com/Panniantong/Agent-Reach/releases/latest/download/agent-reach.zip && agent-reach setup' ;;
+      d_good) echo '都好了。跑 claude-local 開始用。' ;;
+      d_bad) echo '有 %s 項沒過，照「→」後面的做完再跑一次 claude-local doctor。' ;;
+      s_detected) echo '偵測到：伺服器 %s，模型 %s（來源：%s）' ;;
+      s_nothing) echo '沒有偵測到在跑的模型伺服器。' ;;
+      s_need) echo '少了伺服器位址或模型名字。用法：claude-local setup --base-url http://127.0.0.1:8080 --model <名字> [--key <金鑰> | --key-file <檔案>]' ;;
+      s_ask_url) echo '伺服器位址' ;;
+      s_ask_model) echo '模型名字' ;;
+      s_ask_key) echo '金鑰（沒有就直接按 Enter）' ;;
+      s_wrote) echo '寫好了：%s。接著跑 claude-local doctor。' ;;
+      s_backup) echo '原本的設定另存成 %s' ;;
+      u_same) echo '已經是最新的（%s）。' ;;
+      u_done) echo '更新好了：%s → %s' ;;
+      u_fail) echo '更新沒有成功：下載不到 %s，或下載到的不是可以執行的程式。現在這一份沒有動。' ;;
+      un_done) echo '移除了 %s。' ;;
+      un_restored) echo '把原本的連結接回去了：%s → %s' ;;
+      un_kept) echo '設定留著：%s（要一起刪：claude-local uninstall --purge）。agent-reach 沒有動（要移除：agent-reach uninstall）。' ;;
+      un_purged) echo '設定也刪了：%s' ;;
+      un_none) echo '找不到安裝紀錄（%s），沒有東西可以移除。' ;;
+      src_env) echo '環境變數' ;;
+      src_config) echo '設定檔' ;;
+      src_macmini) echo '這台的 macmini-setup' ;;
+      src_probe) echo '本機埠 %s' ;;
+      *) echo "$1" ;;
+    esac
+  else
+    case "$1" in
+      no_claude) echo 'Claude Code (the claude command) is not installed. Install it first: curl -fsSL https://claude.ai/install.sh | bash' ;;
+      no_config) echo 'No model server to talk to: nothing is configured and none of the usual local ports (%s) answered. Start your model server, or run: claude-local setup' ;;
+      down) echo 'Cannot reach the model server at %s, so Claude Code was not started. Check that it is running; details: claude-local doctor' ;;
+      not_served) echo 'The server at %s answered, but it has no model "%s" right now, so Claude Code was not started. It has: %s' ;;
+      using) echo 'Using local model %s (context %sK)%s' ;;
+      using_unknown) echo 'Using local model %s (context size unknown, so Claude Code was not given a limit and assumes 1M)%s' ;;
+      note_lean) echo '; connectors and plugin tools not loaded (to load: CLAUDE_LOCAL_MCP=1)' ;;
+      note_search_ar) echo '; built-in web search is off, agent-reach is used instead' ;;
+      note_search_none) echo '; no web search' ;;
+      small_ctx) echo 'This model has a %sK context; the opening prompt of Claude Code alone is about %sK, so it will fill up quickly and keep compacting.' ;;
+      user_deny) echo 'You passed --disallowedTools yourself, so the built-in web search was not turned off for you (it fails on local models); add WebSearch to your list to turn it off.' ;;
+      user_append_file) echo 'You passed --append-system-prompt-file, so the "this is a local model" sentence was not added; asked who it is, it may say it is Claude.' ;;
+      sys_who) echo 'Important correction: the answers in this conversation come from the local model "%s" running on the user'"'"'s own machine through the Claude Code tool. You are not Claude and not any Anthropic model. When asked which model or LLM you are or who made you, say you are the local model "%s"; do not run commands or read files to answer that.' ;;
+      sys_web_ar) echo 'There is no built-in web search here. To look something up, run agent-reach web search "<query>" through Bash (it prints JSON) and read a page with agent-reach web read <url>; agent-reach channels lists other sites it can query.' ;;
+      sys_web_none) echo 'There is no web search here; when you already know the URL, read the page with WebFetch or curl.' ;;
+      d_title) echo 'claude-local %s doctor' ;;
+      d_claude_ok) echo 'Claude Code: %s' ;;
+      d_claude_bad) echo 'Claude Code is not installed -> curl -fsSL https://claude.ai/install.sh | bash' ;;
+      d_conf) echo 'settings from: %s; server %s; model %s' ;;
+      d_conf_bad) echo 'no model server found (nothing configured, ports %s did not answer) -> start your model server, or run: claude-local setup' ;;
+      d_up) echo 'server answers (%s/v1/models)' ;;
+      d_up_bad) echo 'server does not answer (%s) -> check that it is running and that the address and key are right' ;;
+      d_served_bad) echo 'the server has no model "%s" right now (it has: %s) -> load it, or pick another: claude-local setup --model <id>' ;;
+      d_msg) echo 'message round trip works (/v1/messages, %ss)' ;;
+      d_msg_bad) echo 'message round trip failed (/v1/messages returned HTTP %s) -> the server must speak the Anthropic Messages API; check its version and docs' ;;
+      d_tool) echo 'tool call works (the model returned tool_use, %ss)' ;;
+      d_tool_bad) echo 'tool call failed (HTTP %s, no tool_use in the reply) -> Claude Code works through tools; use a model that supports tool calls, or enable them on the server (for example --jinja on llama.cpp)' ;;
+      d_ctx) echo 'context %sK' ;;
+      d_ctx_unknown) echo 'context size unknown: Claude Code assumes 1M and will not compact before the real limit -> nothing to fix here unless the server reports it in /v1/models; watch long sessions' ;;
+      d_fit) echo 'the opening prompt fits (about 23K tokens without connectors)' ;;
+      d_fit_bad) echo 'a %sK context is too small for the opening prompt of Claude Code plus the room it keeps free -> raise the server context to %sK or more' ;;
+      d_ar) echo 'agent-reach is installed: the model can search the web with it (search queries go to an outside search service)' ;;
+      d_ar_bad) echo 'agent-reach is not installed: the model cannot search the web -> uv tool install https://github.com/Panniantong/Agent-Reach/releases/latest/download/agent-reach.zip && agent-reach setup' ;;
+      d_good) echo 'All good. Run claude-local to start.' ;;
+      d_bad) echo '%s check(s) failed; do what follows "->" and run claude-local doctor again.' ;;
+      s_detected) echo 'detected: server %s, model %s (from: %s)' ;;
+      s_nothing) echo 'No running model server was detected.' ;;
+      s_need) echo 'Server address or model id missing. Usage: claude-local setup --base-url http://127.0.0.1:8080 --model <id> [--key <key> | --key-file <file>]' ;;
+      s_ask_url) echo 'server address' ;;
+      s_ask_model) echo 'model id' ;;
+      s_ask_key) echo 'API key (press Enter for none)' ;;
+      s_wrote) echo 'Wrote %s. Next: claude-local doctor' ;;
+      s_backup) echo 'the previous config was saved as %s' ;;
+      u_same) echo 'Already up to date (%s).' ;;
+      u_done) echo 'Updated: %s -> %s' ;;
+      u_fail) echo 'Update failed: could not download %s, or what came back is not a runnable script. The installed copy was not touched.' ;;
+      un_done) echo 'Removed %s.' ;;
+      un_restored) echo 'Put the previous link back: %s -> %s' ;;
+      un_kept) echo 'Config kept: %s (to delete it too: claude-local uninstall --purge). agent-reach was left alone (to remove it: agent-reach uninstall).' ;;
+      un_purged) echo 'Config deleted too: %s' ;;
+      un_none) echo 'No install record found (%s); nothing to remove.' ;;
+      src_env) echo 'environment' ;;
+      src_config) echo 'config file' ;;
+      src_macmini) echo 'macmini-setup on this machine' ;;
+      src_probe) echo 'local port %s' ;;
+      *) echo "$1" ;;
+    esac
+  fi
+}
+# shellcheck disable=SC2059   # the format comes from the table above
+msg() { local k="$1"; shift; printf "$(fmt "$k")\n" "$@"; }
+say() { printf 'claude-local: %s\n' "$(msg "$@")" >&2; }
+
+# ---------- small helpers (curl, awk, sed, grep only: nothing a fresh Mac lacks) ----------
+# http <url> [curl args…]  → body in HTTP_BODY, status in HTTP_CODE; never fails the script.
+# (Variables, not stdout: a $(…) would run it in a subshell and lose the status.)
+HTTP_CODE=000; HTTP_BODY=""
+http() {
+  local url="$1" out; shift
+  out="$(mktemp)"
+  local auth=()
+  if [ -n "${KEY:-}" ]; then auth=(-H "Authorization: Bearer $KEY" -H "x-api-key: $KEY"); fi
+  HTTP_CODE="$(curl -s -o "$out" -w '%{http_code}' ${auth[@]+"${auth[@]}"} "$@" "$url" 2>/dev/null || true)"
+  [ -n "$HTTP_CODE" ] || HTTP_CODE=000
+  HTTP_BODY="$(cat "$out" 2>/dev/null || true)"; rm -f "$out"
+}
+# JSON, the parts needed here: the list of ids, the object of one id, one field of it.
+model_ids() { tr -d '\n\r' | awk '{ n = split($0, a, /"id"[ \t]*:[ \t]*"/); for (i = 2; i <= n; i++) { q = index(a[i], "\""); if (q > 1) print substr(a[i], 1, q - 1) } }'; }
+model_chunk() { tr -d '\n\r' | awk -v id="$1" '{ n = split($0, a, /"id"[ \t]*:[ \t]*"/); for (i = 2; i <= n; i++) { q = index(a[i], "\""); if (substr(a[i], 1, q - 1) == id) { print a[i]; exit } } }'; }
+num_field() { sed -n 's/.*"'"$1"'"[ 	]*:[ 	]*\([0-9][0-9]*\).*/\1/p' | head -1; }
+str_field() { sed -n 's/.*"'"$1"'"[ 	]*:[ 	]*"\([^"]*\)".*/\1/p' | head -1; }
+conf_get() { [ -f "$2" ] || return 0; sed -n 's/^[ 	]*\(export[ 	][ 	]*\)\{0,1\}'"$1"'[ 	]*=[ 	]*//p' "$2" | tail -1 | sed -e 's/[ 	]*$//' -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'\$/\1/"; }
+norm_url() { local u="${1%/}"; u="${u%/v1}"; printf '%s' "${u%/}"; }
+now() { date +%s; }
+
+# ---------- which server, which model ----------
+BASE=""; KEY=""; MODEL=""; SOURCE=""; SOURCE_ARG=""
+resolve() {
+  local f
+  BASE="${CLAUDE_LOCAL_BASE_URL:-}"; MODEL="${CLAUDE_LOCAL_MODEL:-}"; KEY="${CLAUDE_LOCAL_API_KEY:-}"
+  f="${CLAUDE_LOCAL_API_KEY_FILE:-}"
+  [ -n "$BASE" ] && SOURCE=src_env
+  if [ -f "$CONFIG" ]; then
+    [ -n "$BASE" ] || { BASE="$(conf_get base_url "$CONFIG")"; [ -n "$BASE" ] && SOURCE=src_config; }
+    [ -n "$MODEL" ] || MODEL="$(conf_get model "$CONFIG")"
+    [ -n "$KEY" ] || KEY="$(conf_get api_key "$CONFIG")"
+    [ -n "$f" ] || f="$(conf_get api_key_file "$CONFIG")"
+  fi
+  if [ -z "$KEY" ] && [ -n "$f" ] && [ -f "$f" ]; then KEY="$(head -1 "$f" | tr -d '\r\n')"; fi
+  # a known local setup (optional adapter): macmini-setup keeps its gateway address and key here
+  local mm="${XDG_CONFIG_HOME:-$HOME/.config}/macmini-setup/llm.env"
+  if [ -z "$BASE" ] && [ -f "$mm" ]; then
+    BASE="$(conf_get LLM_BASE_URL "$mm")"
+    if [ -n "$BASE" ]; then SOURCE=src_macmini; [ -n "$KEY" ] || KEY="$(conf_get LLM_API_KEY "$mm")"; [ -n "$MODEL" ] || MODEL=main; fi
+  fi
+  # the usual local ports: the first one that lists models
+  if [ -z "$BASE" ]; then
+    local p ids
+    for p in $PROBE_PORTS; do
+      http "http://127.0.0.1:$p/v1/models" -m 2
+      ids="$(printf "%s" "$HTTP_BODY" | model_ids || true)"
+      if [ "$HTTP_CODE" = 200 ] && [ -n "$ids" ]; then
+        BASE="http://127.0.0.1:$p"; SOURCE=src_probe; SOURCE_ARG="$p"
+        [ -n "$MODEL" ] || MODEL="$(printf '%s\n' "$ids" | head -1)"
+        break
+      fi
+    done
+  fi
+  [ -n "$BASE" ] || return 1
+  BASE="$(norm_url "$BASE")"
+  return 0
+}
+# After resolve: ask the server what it has. Sets UP, SERVED, IDS, TITLE, CTX (empty = unknown).
+UP=0; SERVED=1; IDS=""; TITLE=""; CTX=""
+discover() {
+  local body chunk k v
+  http "$BASE/v1/models" -m 5; body="$HTTP_BODY"
+  [ "$HTTP_CODE" = 200 ] || { UP=0; return 0; }
+  UP=1
+  IDS="$(printf '%s' "$body" | model_ids | tr '\n' ' ' | sed 's/ *$//')"
+  [ -n "$MODEL" ] || MODEL="${IDS%% *}"
+  chunk="$(printf '%s' "$body" | model_chunk "$MODEL")"
+  if [ -n "$IDS" ] && [ -z "$chunk" ]; then SERVED=0; fi
+  TITLE="$MODEL"
+  for k in serves_title display_name; do v="$(printf '%s' "$chunk" | str_field "$k")"; [ -z "$v" ] || { TITLE="$v"; break; }; done
+  # the running limit first, then the declared ones
+  for k in context_tokens loaded_context_length context_length max_model_len context_window max_context_length n_ctx; do
+    v="$(printf '%s' "$chunk" | num_field "$k")"; [ -z "$v" ] || { CTX="$v"; break; }
+  done
+  if [ -z "$CTX" ]; then   # llama.cpp reports the running context in /props
+    http "$BASE/props" -m 3
+    v="$(printf "%s" "$HTTP_BODY" | tr -d '\n\r' | num_field n_ctx)"
+    if [ "$HTTP_CODE" = 200 ] && [ -n "$v" ]; then CTX="$v"; fi
+  fi
+  case "$CTX" in ''|0|*[!0-9]*) CTX="" ;; esac
+  return 0
+}
+
+# ---------- doctor ----------
+cmd_doctor() {
+  local bad=0 t out
+  ok() { printf '[ok] %s\n' "$(msg "$@")"; }
+  no() { printf '[!!] %s\n' "$(msg "$@")"; bad=$((bad + 1)); }
+  warn() { printf '[--] %s\n' "$(msg "$@")"; }
+  msg d_title "$VERSION"
+  if command -v claude >/dev/null 2>&1; then ok d_claude_ok "$(claude --version 2>/dev/null | head -1)"; else no d_claude_bad; fi
+  if ! resolve; then
+    no d_conf_bad "$PROBE_PORTS"
+  else
+    discover
+    ok d_conf "$(msg "$SOURCE" "$SOURCE_ARG")" "$BASE" "${MODEL:-?}"
+    if [ "$UP" != 1 ]; then
+      no d_up_bad "$BASE"
+    elif [ "$SERVED" != 1 ]; then
+      ok d_up "$BASE"; no d_served_bad "$MODEL" "$IDS"
+    else
+      ok d_up "$BASE"
+      t="$(now)"
+      http "$BASE/v1/messages" -m 180 -H 'content-type: application/json' -H 'anthropic-version: 2023-06-01' \
+        -d '{"model":"'"$MODEL"'","max_tokens":64,"messages":[{"role":"user","content":"Reply with the single word: pong"}]}'; out="$HTTP_BODY"
+      if [ "$HTTP_CODE" = 200 ] && printf '%s' "$out" | grep -q '"content"'; then ok d_msg "$(($(now) - t))"; else no d_msg_bad "$HTTP_CODE"; fi
+      t="$(now)"
+      http "$BASE/v1/messages" -m 180 -H 'content-type: application/json' -H 'anthropic-version: 2023-06-01' \
+        -d '{"model":"'"$MODEL"'","max_tokens":512,"tools":[{"name":"get_time","description":"Returns the current time.","input_schema":{"type":"object","properties":{},"required":[]}}],"messages":[{"role":"user","content":"What time is it? Use the get_time tool."}]}'; out="$HTTP_BODY"
+      if [ "$HTTP_CODE" = 200 ] && printf '%s' "$out" | grep -q '"tool_use"'; then ok d_tool "$(($(now) - t))"; else no d_tool_bad "$HTTP_CODE"; fi
+      if [ -n "$CTX" ]; then
+        ok d_ctx "$((CTX / 1024))"
+        if [ "$CTX" -ge "$FIT_LEAN" ]; then ok d_fit; else no d_fit_bad "$((CTX / 1024))" "$((FIT_LEAN / 1000))"; fi
+      else
+        warn d_ctx_unknown
+      fi
+    fi
+  fi
+  if command -v agent-reach >/dev/null 2>&1; then ok d_ar; else warn d_ar_bad; fi
+  if [ "$bad" = 0 ]; then msg d_good; return 0; fi
+  msg d_bad "$bad"; return 1
+}
+
+# ---------- setup ----------
+cmd_setup() {
+  local url="" model="" key="" keyfile="" nokey=0 given=0 a
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --base-url) url="${2:-}"; given=1; shift ;;
+      --model) model="${2:-}"; given=1; shift ;;
+      --key) key="${2:-}"; given=1; shift ;;
+      --key-file) keyfile="${2:-}"; given=1; shift ;;
+      --no-key) nokey=1; given=1 ;;
+      *) say s_need; return 2 ;;
+    esac
+    shift
+  done
+  # what is there now (ignoring an existing config, so detection shows the machine, not the file)
+  local d_url="" d_model="" d_key=""
+  if CONFIG=/nonexistent resolve; then
+    discover
+    msg s_detected "$BASE" "${MODEL:-?}" "$(msg "$SOURCE" "$SOURCE_ARG")"
+    d_url="$BASE"; d_model="$MODEL"; d_key="$KEY"
+  else
+    msg s_nothing
+  fi
+  if [ "$given" = 0 ] && [ -t 0 ]; then
+    printf '%s [%s]: ' "$(msg s_ask_url)" "$d_url"; read -r a || a=""; url="${a:-$d_url}"
+    printf '%s [%s]: ' "$(msg s_ask_model)" "$d_model"; read -r a || a=""; model="${a:-$d_model}"
+    printf '%s: ' "$(msg s_ask_key)"; read -r a || a=""; key="${a:-$d_key}"
+  else
+    [ -n "$url" ] || url="$d_url"
+    [ -n "$model" ] || model="$d_model"
+    if [ -z "$key" ] && [ -z "$keyfile" ] && [ "$nokey" = 0 ] && [ "$(norm_url "$url")" = "$d_url" ]; then key="$d_key"; fi
+  fi
+  [ "$nokey" = 0 ] || { key=""; keyfile=""; }
+  if [ -z "$url" ] || [ -z "$model" ]; then say s_need; return 2; fi
+  mkdir -p "$CONFIG_DIR"
+  if [ -f "$CONFIG" ]; then cp "$CONFIG" "$CONFIG.bak"; msg s_backup "$CONFIG.bak"; fi
+  ( umask 077
+    { printf '# claude-local config. Written by: claude-local setup\n'
+      printf 'base_url=%s\n' "$(norm_url "$url")"
+      printf 'model=%s\n' "$model"
+      [ -z "$key" ] || printf 'api_key=%s\n' "$key"
+      [ -z "$keyfile" ] || printf 'api_key_file=%s\n' "$keyfile"
+    } > "$CONFIG" )
+  chmod 600 "$CONFIG"
+  msg s_wrote "$CONFIG"
+}
+
+# ---------- update / uninstall ----------
+self_path() { local p="$0"; case "$p" in */*) ;; *) p="$(command -v "$p" || echo "$p")" ;; esac; printf '%s' "$p"; }
+cmd_update() {
+  local tmp new me; tmp="$(mktemp)"; me="$(self_path)"
+  if ! curl -fsSL -m 60 -o "$tmp" "$RAW/claude-local" 2>/dev/null || ! head -1 "$tmp" | grep -q '^#!.*bash' || ! bash -n "$tmp" 2>/dev/null; then
+    rm -f "$tmp"; say u_fail "$RAW/claude-local"; return 1
+  fi
+  new="$(sed -n 's/^VERSION="\(.*\)"$/\1/p' "$tmp" | head -1)"
+  if [ "$new" = "$VERSION" ] && cmp -s "$tmp" "$me"; then rm -f "$tmp"; msg u_same "$VERSION"; return 0; fi
+  chmod 755 "$tmp"; mv "$tmp" "$me"
+  msg u_done "$VERSION" "${new:-?}"
+}
+cmd_uninstall() {
+  local purge=0 bin replaced
+  [ "${1:-}" != --purge ] || purge=1
+  if [ ! -f "$MANIFEST" ]; then say un_none "$MANIFEST"; return 1; fi
+  bin="$(conf_get bin "$MANIFEST")"; replaced="$(conf_get replaced "$MANIFEST")"
+  if [ -n "$bin" ] && { [ -f "$bin" ] || [ -L "$bin" ]; }; then rm -f "$bin"; msg un_done "$bin"; fi
+  if [ -n "$replaced" ] && [ -e "$replaced" ] && [ -n "$bin" ]; then ln -s "$replaced" "$bin"; msg un_restored "$bin" "$replaced"; fi
+  rm -f "$MANIFEST"; rmdir "$STATE_DIR" 2>/dev/null || true
+  if [ "$purge" = 1 ]; then rm -f "$CONFIG" "$CONFIG.bak"; rmdir "$CONFIG_DIR" 2>/dev/null || true; msg un_purged "$CONFIG"; else msg un_kept "$CONFIG"; fi
+}
+
+case "${1:-}" in
+  --version) echo "claude-local $VERSION"; exit 0 ;;
+  doctor) shift; cmd_doctor; exit $? ;;
+  setup) shift; cmd_setup "$@"; exit $? ;;
+  update) cmd_update; exit $? ;;
+  uninstall) shift; cmd_uninstall "$@"; exit $? ;;
+esac
+
+# ---------- run Claude Code ----------
+command -v claude >/dev/null 2>&1 || { say no_claude; exit 127; }
+resolve || { say no_config "$PROBE_PORTS"; exit 2; }
+discover
+[ "$UP" = 1 ] || { say down "$BASE"; exit 3; }
+[ "$SERVED" = 1 ] || { say not_served "$BASE" "$MODEL" "$IDS"; exit 3; }
+
+# What the user passed: never fight it.
+LEAN=1; USER_APPEND=0; USER_APPEND_FILE=0; USER_DENY=0
+[ "${CLAUDE_LOCAL_MCP:-}" != 1 ] || LEAN=0
+for a in "$@"; do
+  case "$a" in
+    --mcp-config|--mcp-config=*|--strict-mcp-config) LEAN=0 ;;
+    --disallowedTools|--disallowedTools=*|--disallowed-tools|--disallowed-tools=*) USER_DENY=1 ;;
+    --append-system-prompt|--append-system-prompt=*) USER_APPEND=1 ;;
+    --append-system-prompt-file|--append-system-prompt-file=*) USER_APPEND_FILE=1 ;;
+  esac
+done
+# Connectors and plugin tools (MCP) are most of the opening prompt, and a local model
+# carries it on every turn: off unless asked for.
+ARGS=(); NOTE=""
+if [ "$LEAN" = 1 ]; then ARGS=(--strict-mcp-config); NOTE="$(msg note_lean)"; fi
+# The built-in WebSearch runs on Anthropic's side; a local server rejects it and the
+# model wastes turns. WebFetch and curl through Bash work and stay.
+TAIL=()
+if [ "$USER_DENY" = 1 ]; then
+  say user_deny
+else
+  TAIL=(--disallowedTools WebSearch)   # last on the line: this option swallows the words after it
+fi
+if command -v agent-reach >/dev/null 2>&1; then
+  WEB="$(msg sys_web_ar)"; [ "$USER_DENY" = 1 ] || NOTE="$NOTE$(msg note_search_ar)"
+else
+  WEB="$(msg sys_web_none)"; [ "$USER_DENY" = 1 ] || NOTE="$NOTE$(msg note_search_none)"
+fi
+
+if [ -n "$CTX" ]; then
+  export CLAUDE_CODE_MAX_CONTEXT_TOKENS="$CTX"   # Claude Code does not know this model id and would assume 1M
+  say using "$TITLE" "$((CTX / 1024))" "$NOTE"
+  if [ "$LEAN" = 1 ]; then need="$FIT_LEAN"; pk=23; else need="$FIT_FULL"; pk=115; fi
+  [ "$CTX" -ge "$need" ] || say small_ctx "$((CTX / 1024))" "$pk"
+else
+  say using_unknown "$TITLE" "$NOTE"
+fi
+
+# Tell the model the truth about itself: Claude Code's own prompt says it is Claude.
+# A user's --append-system-prompt is kept and this goes after it; with
+# --append-system-prompt-file nothing is added (and a line says so).
+SYS="$(msg sys_who "$TITLE" "$TITLE")$WEB"
+if [ "$USER_APPEND_FILE" = 1 ]; then
+  say user_append_file
+elif [ "$USER_APPEND" = 1 ]; then
+  NEW=(); nxt=0
+  for a in "$@"; do
+    if [ "$nxt" = 1 ]; then NEW+=("$a"$'\n\n'"$SYS"); nxt=0
+    else
+      case "$a" in
+        --append-system-prompt) NEW+=("$a"); nxt=1 ;;
+        --append-system-prompt=*) NEW+=("$a"$'\n\n'"$SYS") ;;
+        *) NEW+=("$a") ;;
+      esac
+    fi
+  done
+  set -- "${NEW[@]}"
+else
+  ARGS+=(--append-system-prompt "$SYS")
+fi
+
+export ANTHROPIC_BASE_URL="$BASE"
+export ANTHROPIC_AUTH_TOKEN="${KEY:-local}"
+export ANTHROPIC_MODEL="$MODEL" ANTHROPIC_DEFAULT_OPUS_MODEL="$MODEL" ANTHROPIC_DEFAULT_SONNET_MODEL="$MODEL" ANTHROPIC_DEFAULT_HAIKU_MODEL="$MODEL"
+export CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
+exec claude --model "$MODEL" ${ARGS[@]+"${ARGS[@]}"} "$@" ${TAIL[@]+"${TAIL[@]}"}
