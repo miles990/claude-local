@@ -4,9 +4,10 @@
 usage: fake-server.py <state.json> <port-file>
 The state file is read on every request, so a test changes behaviour by rewriting it:
   {"models": <body of /v1/models>, "props": <body of /props or null>,
-   "key": "<required key or empty>", "tools": true|false, "messages_status": 200}
+   "key": "<required key or empty>", "tools": true|false, "messages_status": 200,
+   "delay": <seconds to wait before answering /v1/messages>}
 """
-import json, sys
+import json, sys, time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 STATE, PORT_FILE = sys.argv[1], sys.argv[2]
@@ -51,6 +52,8 @@ class H(BaseHTTPRequestHandler):
             return self.send(401, {"error": "bad key"})
         if self.path != "/v1/messages":
             return self.send(404, {"error": "not found"})
+        if st.get("delay"):
+            time.sleep(st["delay"])
         if st.get("messages_status", 200) != 200:
             return self.send(st["messages_status"], {"error": "no messages api"})
         if body.get("tools") and st.get("tools", True):
