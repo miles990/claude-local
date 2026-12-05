@@ -164,7 +164,7 @@ discover() {
 # ---------- help ----------
 cmd_help() {
   cat <<EOF
-claude-local ${VERSION}：讓 Claude Code 接這台機器上的本地模型（非官方）
+claude-local ${VERSION}：讓 Claude Code 接這台機器上的本機模型（非官方）
 
   claude-local [claude 的參數…]       啟動 Claude Code，接本機的模型
   claude-local -p "問題" </dev/null    一次問完；不在終端機裡跑時要加 </dev/null
@@ -315,7 +315,7 @@ case "${1:-}" in
 esac
 
 command -v claude >/dev/null 2>&1 || { say "找不到 Claude Code（claude 指令）。先安裝：curl -fsSL https://claude.ai/install.sh | bash"; exit 127; }
-# Claude Code 自己的子指令不會開始對話：原樣交過去，不加參數，也不帶本地模型的環境變數。
+# Claude Code 自己的子指令不會開始對話：原樣交過去，不加參數，也不帶本機模型的環境變數。
 case "${1:-}" in
   accept-program|agents|attach|auth|auto-mode|gateway|import|install|logs|mcp|plugin|plugins|purge|respawn|rm|setup-token|stop|kill|ultrareview|upgrade)
     exec claude "$@" ;;
@@ -353,7 +353,7 @@ for a in ${PRE[@]+"${PRE[@]}"}; do
     --append-system-prompt-file|--append-system-prompt-file=*) USER_APPEND_FILE=1 ;;
   esac
 done
-# 連接器與外掛工具（MCP）是開場提示的大部分，本地模型每一輪都要重讀：預設不載。
+# 連接器與外掛工具（MCP）是開場提示的大部分，本機模型每一輪都要重讀：預設不載。
 ARGS=(); NOTE=""
 if [ "$LEAN" = 1 ]; then ARGS=(--strict-mcp-config); NOTE="；沒載連接器與外掛工具（要載：CLAUDE_LOCAL_MCP=1）"; fi
 # 內建的 WebSearch 是在 Anthropic 那邊執行的，本地伺服器會回錯誤，模型白白浪費好幾輪：關掉。
@@ -362,7 +362,7 @@ TAIL=(); SEARCH_OFF=1
 if [ "$USER_DENY" = 1 ]; then
   if [ "$DENY_HAS_SEARCH" != 1 ]; then
     SEARCH_OFF=0
-    say "你自己給了 --disallowedTools，所以沒有替你關掉內建的網頁搜尋（它在本地模型上會出錯）；要關就把 WebSearch 加進你的清單。"
+    say "你自己給了 --disallowedTools，所以沒有替你關掉內建的網頁搜尋（它在本機模型上會出錯）；要關就把 WebSearch 加進你的清單。"
   fi
 else
   TAIL=(--disallowedTools WebSearch)   # 放在使用者的選項後面：這個選項會把後面的字都吃掉
@@ -388,9 +388,9 @@ fi
 
 # 告訴模型它自己是誰：Claude Code 的提示寫著「你是 Claude」。
 # 使用者自己的 --append-system-prompt 會保留，這一段接在後面；給的是 --append-system-prompt-file 就不加（並說一聲）。
-SYS="重要更正：這一段對話的回答來自這台 Mac 上的本地模型「${TITLE}」，透過 Claude Code 這個工具在跑；你不是 Claude，也不是 Anthropic 的任何模型。有人問你是哪個模型、哪個 LLM、是誰做的，直接回答你是本地模型「${TITLE}」，不需要為了回答這個去執行指令或查檔案。${WEB}"
+SYS="重要更正：這一段對話的回答來自這台 Mac 上的本機模型「${TITLE}」，透過 Claude Code 這個工具在跑；你不是 Claude，也不是 Anthropic 的任何模型。有人問你是哪個模型、哪個 LLM、是誰做的，直接回答你是本機模型「${TITLE}」，不需要為了回答這個去執行指令或查檔案。${WEB}"
 if [ "$USER_APPEND_FILE" = 1 ]; then
-  say "你給了 --append-system-prompt-file，所以沒有加「這是本地模型」那一句；問它是誰，它可能說自己是 Claude。"
+  say "你給了 --append-system-prompt-file，所以沒有加「這是本機模型」那一句；問它是誰，它可能說自己是 Claude。"
 elif [ "$USER_APPEND" = 1 ]; then
   NEW=(); nxt=0
   for a in ${PRE[@]+"${PRE[@]}"}; do

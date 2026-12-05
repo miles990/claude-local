@@ -10,9 +10,24 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SUT="${SUT:-$ROOT}"
 SH=/bin/bash          # macOS 的 bash 3.2
 
+# start_server <狀態檔> <埠號檔>：啟動假的伺服器，等它把埠號寫出來（最多 30 秒）；設定 SRV 與 PORT
+start_server() {
+  local n=0
+  echo '{}' > "$1"
+  python3 "$ROOT/test/fake-server.py" "$1" "$2" & SRV=$!
+  while [ ! -s "$2" ]; do
+    n=$((n + 1)); if [ "$n" -gt 150 ]; then echo "test/run.sh：假的伺服器 30 秒內沒有起來" >&2; exit 1; fi
+    sleep 0.2
+  done
+  PORT="$(cat "$2")"
+}
+
 if [ -z "${TEST_LOCALE:-}" ]; then
+  # 兩種語系共用同一個假的伺服器
+  D="$(mktemp -d)"; trap 'kill "$SRV" 2>/dev/null; wait "$SRV" 2>/dev/null; rm -rf "$D"' EXIT
+  start_server "$D/state.json" "$D/port"
   rc=0
-  for loc in C zh_TW.UTF-8; do TEST_LOCALE="$loc" bash "$0" || rc=1; done
+  for loc in C zh_TW.UTF-8; do TEST_LOCALE="$loc" FAKE_STATE="$D/state.json" FAKE_PORT="$PORT" bash "$0" || rc=1; done
   exit "$rc"
 fi
 LOC="$TEST_LOCALE"
@@ -52,10 +67,8 @@ chmod +x "$STUB/curl"
 BASEPATH="$STUB:$MIN"
 
 # ---- 假的伺服器 ----
-STATE="$T/state.json"; echo '{}' > "$STATE"
-python3 "$ROOT/test/fake-server.py" "$STATE" "$T/port" & SRV=$!
-for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do [ -s "$T/port" ] && break; sleep 0.2; done
-PORT="$(cat "$T/port")"; URL="http://127.0.0.1:$PORT"
+if [ -n "${FAKE_PORT:-}" ]; then STATE="$FAKE_STATE"; PORT="$FAKE_PORT"; else STATE="$T/state.json"; start_server "$STATE" "$T/port"; fi
+URL="http://127.0.0.1:$PORT"
 state() { printf '%s' "$1" > "$STATE"; }
 # Splash 1.7.6 的 /v1/models 長這樣（兩個名字，沒有模型的真名）；閘道的長這樣（main，真名與上下文在 status）
 SPLASH='{"models":{"object":"list","data":[{"id":"local/main","object":"model","created":0,"owned_by":"splash","max_model_len":1048576,"context_length":1048576,"vision":true,"input_modalities":["text","image","pdf"],"limits":{"images":64},"reasoning":{"thinks":true,"efforts":["low","high"]}},{"id":"main","object":"model","created":0,"owned_by":"splash","max_model_len":1048576,"context_length":1048576,"vision":true,"input_modalities":["text","image","pdf"],"root":"local/main"}],"models":[{"name":"local/main"}]},"key":"sekret"}'
@@ -91,7 +104,7 @@ hasnt "sekret" "$(cat "$H/.config/claude-local/config")" "setup: the key itself 
 run "$H" -- -p hi; eq "$RC" 0 "splash: starts"
 has "BASE=$URL MODEL=main TOKEN=sekret CTX=1048576" "$OUT" "splash: env for claude, context from the server"
 has "這次用本機的 Qwen4 Test（上下文 1024K）" "$OUT" "splash: start line uses the title from setup"
-has "本地模型「Qwen4 Test」" "$OUT" "splash: identity names the title"
+has "本機模型「Qwen4 Test」" "$OUT" "splash: identity names the title"
 has "ARG<--strict-mcp-config>" "$OUT" "lean by default"
 has "ARG<--append-system-prompt>" "$OUT" "identity sentence added"
 has "這裡沒有網頁搜尋" "$OUT" "no agent-reach: says there is no search"
