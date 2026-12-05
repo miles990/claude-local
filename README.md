@@ -17,9 +17,12 @@
 | 機器 | Mac mini，Apple M6（機型代號 Mac18,5），12 核心，32 GB 記憶體，460 GB 硬碟 |
 | 系統 | macOS 27.2.1（26B131） |
 | 模型伺服器 | Splash 1.7.6（用 Homebrew 安裝） |
-| 模型 | Qwen4-35B-A3B OpenUncensored，Q4_K_M，36 GB |
+| 模型 | [Qwen4-35B-A3B-Uncensored](https://huggingface.co/OpenUncensored/Qwen4-35B-A3B-Uncensored)（OpenUncensored 發布，Apache-2.0；基礎模型是 [Qwen/Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B)） |
+| 模型檔 | [量化版](https://huggingface.co/OpenUncensored/Qwen4-35B-A3B-Uncensored-GGUF)的 Q4_K_M：`Qwen4-35B-A3B-Uncensored-Q4_K_M.gguf`，36,007,915,296 位元組 |
 | Claude Code | 2.1.337 |
 | agent-reach | 1.6.1 |
+
+這份文件把這個模型簡稱為「Qwen4-35B-A3B OpenUncensored」，第 6 步 `--title` 給的也是這個名字。
 
 ## 30 秒看懂
 
@@ -81,7 +84,7 @@ splash --version
 
 要下載四個檔案，共約 37.7 GB，時間看你的網路。斷線了就重跑同一行，會從斷掉的地方接著下載。每一行都可以單獨重跑。
 
-模型本體（36.0 GB）：
+模型本體（36.0 GB）。請用下面這個網址：別的帳號（例如 MouseWurX）也有同名的檔案，但內容不同（36,078,192,608 位元組），不是這份文件測的那一個。
 
 ```sh
 mkdir -p ~/models/qwen4/draft && cd ~/models/qwen4 && curl -fL -C - -O https://huggingface.co/OpenUncensored/Qwen4-35B-A3B-Uncensored-GGUF/resolve/main/Qwen4-35B-A3B-Uncensored-Q4_K_M.gguf
