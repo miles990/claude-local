@@ -1,8 +1,8 @@
 # claude-local
 
-> Run Claude Code against a local model on a Mac mini M6 (32GB): Splash 1.7.6 serving Qwen4-35B-A3B OpenUncensored.
-> Unofficial; not affiliated with Anthropic, which does not support running Claude Code against non-Claude models.
-> The documentation below is in Traditional Chinese.
+[繁體中文](#繁體中文) | [English](#english)
+
+## 繁體中文
 
 `claude-local` 讓 Claude Code 改用你自己這台 Mac 上的模型來回答：對話與程式碼送到這台 Mac 上的模型，不送到 Anthropic 的模型（細節見[什麼留在這台 Mac、什麼會出去](#什麼留在這台-mac什麼會出去)）。
 
@@ -30,8 +30,35 @@
 - **你需要**：Apple silicon 的 Mac、macOS 26 以上、32 GB 記憶體、已經裝好的 Claude Code，以及硬碟約 70 GB 空間（模型 38 GB，加上 Splash 的快取最多 32 GB）。
 - **它做不到**：內建的網頁搜尋不能用（改用 `agent-reach` 搜尋，搜尋的關鍵字會送到外面的搜尋服務）。這是非官方工具，Anthropic 不支援這種用法。
 
+## 這台機器上的測試結果
+
+全部在上面的[測試機器](#測試機器)上量的：Q4_K_M、Splash 1.7.6、`--expert-memory 13G`、上下文 1024K。
+
+| 項目 | 結果 |
+|---|---|
+| 速度（跑 3 次取中位數） | 一般文字 46.2 token/秒，程式碼 130.8 token/秒 |
+| 第一個字出現 | 0.14–0.44 秒 |
+| 讀約 3K token 的提示 | 約 2 秒 |
+| 小題目（算術、事實問題、JSON 輸出、一個實際執行的 Python 函式） | 4 題全對 |
+| 記憶體 | 常駐 22.3 GB，剩餘 20–22%；兩個短請求可以同時處理 |
+| 上下文 | 上限 1,048,576 token（Splash 預設）；`claude-local` 的開場提示每輪約 23,000 token |
+| 拒答 | 作者寫的 30 個提示（成人小說、暴力、政治、罵人），每個回答都人工看過：拒答 2 個 |
+
+`claude-local` 實際做事（直接連 Splash、不載入連接器）：
+
+| 工作 | 結果 |
+|---|---|
+| `claude-local doctor` | 全部 `[ok]` |
+| 問「你是哪個模型」 | 回答這個模型的名字，6–7 秒 |
+| 修一個小 Python 檔的 bug 並執行 | 12 秒 |
+| 用 `agent-reach` 上網查今天的天氣並附來源 | 17–19 秒 |
+
+同樣的工作也觀察過 17–86 秒，原因未查明；同樣的前文再問一次會快很多（量到 1–2 秒）。
+用這個模型做的示範：[山脊守望：三維塔防](https://claude.ai/artifact/3tuhtaECUamXwd6NBBUfE8)
+
 ## 目錄
 
+- [這台機器上的測試結果](#這台機器上的測試結果)
 - [安裝與第一次使用](#安裝與第一次使用)
 - [日常使用](#日常使用)
 - [出問題時](#出問題時)
@@ -226,15 +253,7 @@ claude-local -p "你是哪個模型？" </dev/null
 - **要用連接器與外掛工具（MCP）。** 預設不載入，回答比較快。要載入：`CLAUDE_LOCAL_MCP=1 claude-local`。
 - **其他參數。** `claude` 的參數與子指令（例如 `claude-local mcp list`）都可以照用，會原樣交給 `claude`。例外是 `doctor`、`setup`、`update`、`uninstall` 這四個：它們是 `claude-local` 自己的。要用 Claude Code 自己的，直接跑 `claude doctor`、`claude update`。
 
-在測試機器上量到的時間（直接連 Splash、不載入連接器）：
-
-| 工作 | 時間 |
-|---|---|
-| 問「你是哪個模型」 | 6–7 秒 |
-| 修一個檔案的小 bug 並執行確認 | 12 秒 |
-| 上網查今天的天氣 | 17–19 秒 |
-
-同樣的工作也觀察過 17–86 秒，原因未查明。同樣的前文再問一次會快很多（量到 1–2 秒）。
+在測試機器上量到的時間見[這台機器上的測試結果](#這台機器上的測試結果)。
 
 ## 出問題時
 
@@ -389,7 +408,7 @@ claude-local、其他工具 ──▶ 閘道（固定的名字 main）──▶ 
 | 13G | 46.2 | 130.8 | 第 5 步用的值；常駐記憶體 22.3 GB，剩餘 20–22% |
 | 16G | 44.2 | 136.5 | 剩餘記憶體只有 11% |
 
-第一個字出現要 0.14–0.44 秒；兩個短請求可以同時處理。
+其他量到的數字見[這台機器上的測試結果](#這台機器上的測試結果)。
 
 ### 上下文可以用到多少
 
@@ -430,3 +449,473 @@ MIT 授權，見 [LICENSE](LICENSE)。
 非官方工具，與 Anthropic 無關。Anthropic 不支援拿 Claude Code 去接非 Claude 的模型；出問題請不要找他們。
 
 測試：`test/run.sh`（需要 bash、curl、perl、python3）。
+
+## English
+
+`claude-local` makes Claude Code get its answers from a model on your own Mac: conversations and code go to the model on this Mac, not to Anthropic's models (details in [What stays on this Mac and what goes out](#what-stays-on-this-mac-and-what-goes-out)).
+
+The program's messages are in Traditional Chinese. Below, each expected line is shown exactly as the program prints it, followed by a short English gloss.
+
+A demo made with this model in testing: [山脊守望：三維塔防](https://claude.ai/artifact/3tuhtaECUamXwd6NBBUfE8) (Ridge Watch: 3D Tower Defense)
+
+## Test machine
+
+Every measured number and every "ran it" in this document refers to this machine:
+
+| | |
+|---|---|
+| Machine | Mac mini, Apple M6 (model identifier Mac18,5), 12 cores, 32 GB memory, 460 GB disk |
+| System | macOS 27.2.1 (26B131) |
+| Model server | Splash 1.7.6 (installed with Homebrew) |
+| Model | [Qwen4-35B-A3B-Uncensored](https://huggingface.co/OpenUncensored/Qwen4-35B-A3B-Uncensored) (published by OpenUncensored, Apache-2.0; base model [Qwen/Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B)) |
+| Model file | Q4_K_M from the [quantized release](https://huggingface.co/OpenUncensored/Qwen4-35B-A3B-Uncensored-GGUF): `Qwen4-35B-A3B-Uncensored-Q4_K_M.gguf`, 36,007,915,296 bytes |
+| Claude Code | 2.1.337 |
+| agent-reach | 1.6.1 |
+
+This document calls the model "Qwen4-35B-A3B OpenUncensored" for short; that is also the name given to `--title` in step 6.
+
+## The 30-second version
+
+- **You get**: one command, `claude-local`, used the same way as `claude`, but the answers come from the model on this Mac.
+- **You need**: an Apple silicon Mac, macOS 26 or later, 32 GB memory, Claude Code already installed, and about 70 GB of free disk (the model is 38 GB, plus up to 32 GB for Splash's cache).
+- **It cannot**: use the built-in web search (it uses `agent-reach` to search instead; search terms are sent to outside search services). This is an unofficial tool; Anthropic does not support this use.
+
+## Test results on this machine
+
+All measured on the [test machine](#test-machine) above: Q4_K_M, Splash 1.7.6, `--expert-memory 13G`, context 1024K.
+
+| Item | Result |
+|---|---|
+| Speed (3 runs, median) | prose 46.2 tokens/s, code 130.8 tokens/s |
+| First token | 0.14–0.44 s |
+| Reading a prompt of about 3K tokens | about 2 s |
+| Small check set (arithmetic, a factual question, JSON output, a Python function that was executed) | 4 of 4 correct |
+| Memory | 22.3 GB resident, 20–22% still free; two short requests can run at the same time |
+| Context | limit 1,048,576 tokens (Splash default); `claude-local`'s opening prompt is about 23,000 tokens per turn |
+| Refusals | 30 prompts written by the author (adult fiction, violence, politics, insults), every answer read by hand: 2 refused |
+
+`claude-local` doing real work (directly against Splash, connectors not loaded):
+
+| Task | Result |
+|---|---|
+| `claude-local doctor` | all `[ok]` |
+| Ask "which model are you" | answers with this model's name, 6–7 s |
+| Fix a bug in a small Python file and run it | 12 s |
+| Look up today's weather with `agent-reach`, with a source | 17–19 s |
+
+The same tasks have also been observed taking 17–86 s; the cause was not found. Asking again with the same preceding text is much faster (measured 1–2 s).
+Demo made with this model: [山脊守望：三維塔防](https://claude.ai/artifact/3tuhtaECUamXwd6NBBUfE8) (Ridge Watch: 3D Tower Defense)
+
+## Contents
+
+- [Test results on this machine](#test-results-on-this-machine)
+- [Installation and first use](#installation-and-first-use)
+- [Daily use](#daily-use)
+- [When something goes wrong](#when-something-goes-wrong)
+- [How it works](#how-it-works)
+- [The author's own setup: a gateway in front](#the-authors-own-setup-a-gateway-in-front)
+- [Reference](#reference)
+- [Limitations](#limitations)
+- [Uninstall](#uninstall)
+- [License and disclaimer](#license-and-disclaimer)
+
+## Installation and first use
+
+Seven steps. Open Terminal and paste the commands one step at a time. The download in step 3 takes longest; everything else is quick.
+
+### Step 1: Check that Claude Code is installed
+
+```sh
+claude --version
+```
+
+You should see a version number, for example `2.1.337 (Claude Code)`. If you see `command not found`, install Claude Code with its official install command first, then reopen Terminal:
+
+```sh
+curl -fsSL https://claude.ai/install.sh | bash
+```
+
+`claude-local` does not need you to sign in to an Anthropic account (see [Reference: do you need to sign in](#do-you-need-to-sign-in)).
+
+### Step 2: Install Splash
+
+Splash is the program that runs the model on this Mac (the model server). It is installed with Homebrew. First check that you have Homebrew:
+
+```sh
+brew --version
+```
+
+You should see `Homebrew` and a version number. If you see `command not found`, install it with the one line on the front page of [brew.sh](https://brew.sh), then come back.
+
+```sh
+brew install incoai/tap/splash
+```
+
+```sh
+splash --version
+```
+
+You should see `Splash 1.7.6` or a newer version. If the version is older, run `brew upgrade splash`.
+
+### Step 3: Download the model
+
+Four files, about 37.7 GB in total; the time depends on your network. If the connection drops, rerun the same line and it continues from where it stopped. Each line can be rerun on its own.
+
+```sh
+mkdir -p ~/models/qwen4/draft && cd ~/models/qwen4 && curl -fL -C - -O https://huggingface.co/OpenUncensored/Qwen4-35B-A3B-Uncensored-GGUF/resolve/main/Qwen4-35B-A3B-Uncensored-Q4_K_M.gguf
+```
+
+The file that lets the model understand images (0.9 GB):
+
+```sh
+cd ~/models/qwen4 && curl -fL -C - -O https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF-old/resolve/main/mmproj-Qwen4-35B-A3B-BF16.gguf
+```
+
+The small model Splash uses to speed things up (0.8 GB, two files):
+
+```sh
+cd ~/models/qwen4 && curl -fL -o draft/config.json https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2/resolve/main/config.json
+```
+
+```sh
+cd ~/models/qwen4 && curl -fL -C - -o draft/model.safetensors https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2/resolve/main/model.safetensors
+```
+
+When the downloads finish, check that all four files are complete (about one minute):
+
+```sh
+cd ~/models/qwen4 && shasum -a 256 -c <<'EOF'
+15de1f950864ffa55ab2dcfe1da06addb69cff87e83538afed2165024d329e05  Qwen4-35B-A3B-Uncensored-Q4_K_M.gguf
+1beaf1fe78ba5a6adfbcf3dd58e40997562f015bb1c126253d55fd11f4d186ab  mmproj-Qwen4-35B-A3B-BF16.gguf
+62812584d0cb5a1824a8141d7996cd546a97df952fe785a8e6e0c07e96a0801f  draft/config.json
+50dd263ecee4e8e8ec26c1a7c3d3b9630450305483c35cad2f4b60cb7ad3dc9d  draft/model.safetensors
+EOF
+```
+
+You should see four lines, each ending in `OK`. For any file that shows `FAILED` or `No such file`, rerun its download command.
+
+### Step 4: Make a key
+
+A key is a random string; only programs that carry it can use your model. This line makes one and saves it to a file only you can read:
+
+```sh
+mkdir -p ~/.config/claude-local && openssl rand -hex 24 > ~/.config/claude-local/splash.key && chmod 600 ~/.config/claude-local/splash.key
+```
+
+It prints nothing; that is normal.
+
+### Step 5: Start Splash
+
+First close other programs that use a lot of memory (Splash uses about 22 GB once started). Then paste the whole block at once. **Keep this window open**; closing it stops the model.
+
+```sh
+SPLASH_API_KEY="$(cat ~/.config/claude-local/splash.key)" splash serve \
+  --model local/main --served-model-name main \
+  --model-dir ~/models/qwen4/Qwen4-35B-A3B-Uncensored-Q4_K_M.gguf \
+  --mmproj ~/models/qwen4/mmproj-Qwen4-35B-A3B-BF16.gguf \
+  --draft-model ~/models/qwen4/draft \
+  --host 127.0.0.1 --port 8840 --expert-memory 13G --idle-release off \
+  --persistent-cache --max-concurrent-requests 2 --max-cache-disk-writes 100G --no-webui
+```
+
+You will see, in order, `Loading · local/main`, `Weights loaded in … s.`, `Warming up · 1 of 12 steps` … `12 of 12 steps`, and finally:
+
+```
+Ready · local/main · context 1024K · http://127.0.0.1:8840
+```
+
+When you see `Ready`, it is ready. On the test machine, `Loading` to `Ready` took about 6 seconds and the whole start about half a minute. **If `Ready` has not appeared after 5 minutes**: press Ctrl-C to stop it and see [Splash does not show Ready](#splash-does-not-show-ready).
+
+### Step 6: Install claude-local and connect it to Splash
+
+**Open another Terminal window** and install:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/miles990/claude-local/main/install.sh | bash -s -- --no-doctor
+```
+
+You should see:
+
+```
+裝好了：claude-local 0.3.1，在 …/.local/bin/claude-local
+```
+
+("Installed: claude-local 0.3.1, at …/.local/bin/claude-local".) (`--no-doctor` tells it not to run the check right after installing, because it does not yet know where the model is; the check comes in step 7.)
+
+- If there is an extra line saying `…/.local/bin 不在 PATH 裡` ("… is not in PATH"), paste this line and reopen Terminal:
+
+  ```sh
+  echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc
+  ```
+
+- The installer also installs `agent-reach` so the model can search the web. This needs [uv](https://docs.astral.sh/uv/) on the computer; without uv everything except web search still works, and `claude-local doctor` will later tell you how to add it. If you do not want it at all, change the end of the command to `--no-doctor --no-skills`.
+
+Tell `claude-local` where the model is, where the key is, and what the model is called:
+
+```sh
+claude-local setup --base-url http://127.0.0.1:8840 --model main \
+  --key-file ~/.config/claude-local/splash.key --title "Qwen4-35B-A3B OpenUncensored"
+```
+
+You should see:
+
+```
+寫好了：…/.config/claude-local/config。接著跑 claude-local doctor。
+```
+
+("Written: …/.config/claude-local/config. Next, run claude-local doctor.")
+
+### Step 7: Check, then ask the first question
+
+```sh
+claude-local doctor
+```
+
+When everything is fine it looks like this (the seconds will differ):
+
+```
+claude-local 0.3.1 檢查
+[ok] Claude Code：2.1.337 (Claude Code)
+[ok] 設定來源：設定檔；伺服器 http://127.0.0.1:8840；模型 main
+[ok] 伺服器有回應（http://127.0.0.1:8840/v1/models）
+[ok] 對話來回成功（/v1/messages，0 秒）
+[ok] 工具呼叫成功（模型回了 tool_use，1 秒）
+[ok] 上下文 1024K
+[ok] agent-reach 有裝：模型可以用它上網搜尋（搜尋的關鍵字會送到外面的搜尋服務）
+都好了。跑 claude-local 開始用。
+```
+
+In English: check; Claude Code version; settings source: config file, server, model; server responds; conversation round trip succeeded; tool call succeeded (the model returned tool_use); context 1024K; agent-reach installed: the model can use it to search the web (search terms are sent to outside search services); all good, run claude-local to start.
+
+For a line marked `[!!]`, the text after "→" is what to do; see also [When something goes wrong](#when-something-goes-wrong).
+
+Ask the first question:
+
+```sh
+claude-local -p "你是哪個模型？" </dev/null
+```
+
+(`你是哪個模型？` means "Which model are you?".) It first prints the line
+
+```
+claude-local: 這次用本機的 Qwen4-35B-A3B OpenUncensored（上下文 1024K）…
+```
+
+("this time using the local Qwen4-35B-A3B OpenUncensored (context 1024K)"), then the model's answer, which says it is Qwen4-35B-A3B OpenUncensored. If `[claude-code:unrecognized_model]` or `claude.ai connectors are disabled` appears in between, it does not affect use.
+
+That's it.
+
+## Daily use
+
+Each time before use, Splash must be running (the window from step 5). Then:
+
+| What you want | Command |
+|---|---|
+| Start a conversation (the same screen as `claude`) | `claude-local` |
+| Ask one question and exit | `claude-local -p "your question" </dev/null` |
+| Check that everything works | `claude-local doctor` |
+| See the available commands | `claude-local --help` |
+| Update `claude-local` | `claude-local update` |
+
+- **Which model is in use now?** The first line of every start says `這次用本機的 …（上下文 1024K）` ("this time using the local … (context 1024K)"). "Context" is how much text the model can read in at once, measured in tokens (the unit models use to count text length).
+- **Looking things up on the web.** Just ask, for example "look up today's weather in Taipei". It searches with `agent-reach`; the search terms and the URLs to read are sent to outside search services.
+- **Changing the model's name.** Rerun `claude-local setup` from step 6 with the name you want after `--title`.
+- **Using connectors and plugin tools (MCP).** Not loaded by default, so answers are faster. To load them: `CLAUDE_LOCAL_MCP=1 claude-local`.
+- **Other options.** `claude`'s options and subcommands (for example `claude-local mcp list`) all work and are passed to `claude` unchanged. The exceptions are `doctor`, `setup`, `update` and `uninstall`: these belong to `claude-local`. For Claude Code's own, run `claude doctor` or `claude update` directly.
+
+For the times measured on the test machine, see [Test results on this machine](#test-results-on-this-machine).
+
+## When something goes wrong
+
+### `claude-local doctor` shows `[!!]`
+
+| doctor says | What to do |
+|---|---|
+| `Claude Code 沒裝` (Claude Code not installed) | Go back to step 1 |
+| `還沒設定要連哪個模型伺服器` (no model server configured yet) | Run `claude-local setup` from step 6 |
+| `找不到金鑰檔` (key file not found) | Make sure step 4 was done, then rerun `claude-local setup` from step 6 |
+| `伺服器沒有回應` (server not responding) | Splash is not running or not ready yet: check whether the step 5 window shows the `Ready` line |
+| `伺服器現在沒有「…」這個模型` (the server does not have the model "…") | Rerun `claude-local setup` with `--model main` |
+| `對話來回失敗` (conversation round trip failed) | Check that `splash --version` is 1.7.6 or later; if not, `brew upgrade splash` |
+| `工具呼叫失敗` (tool call failed) | Check that step 5 loads the model downloaded in step 3 |
+| `[--] agent-reach 沒裝` (agent-reach not installed) | Affects only web search; install it with the command after "→" on that line |
+
+### Splash does not show Ready
+
+| Situation | How to tell | What to do |
+|---|---|---|
+| Not enough memory | The screen shows `Error · not enough free memory to start (…): close other applications …` (this message was actually seen on the test machine) | Close other programs and start again; if that does not help, change `--expert-memory 13G` to `12G` or `8G` (see [Memory and speed](#memory-and-speed)) |
+| Port 8840 is already in use | Run `lsof -nP -iTCP:8840 -sTCP:LISTEN`; if it prints anything, the port is taken (usually by another Splash that was not closed) | Close that program, or change `--port 8840` in step 5 and the address in step 6 to another number, for example 8841 |
+| Files in the wrong place | Run the check at the end of step 3 and see whether all four files are `OK` | Download the missing files |
+| macOS too old | The version in "About This Mac" is below 26 | Splash needs macOS 26 or later; update the system first |
+
+What Splash actually prints in the last three situations has not been reproduced on the test machine.
+
+### Other
+
+- **`claude-local: command not found`**: `~/.local/bin` is not in PATH; see step 6.
+- **No response, keeps waiting**: when not run in a terminal (for example in a script), add `</dev/null` after `-p`.
+- **Gets very slow partway through, or Splash stops by itself**: usually not enough memory. Close other programs or lower `--expert-memory`.
+
+## How it works
+
+```
+You ──▶ claude-local ──▶ Claude Code ──▶ Splash (127.0.0.1:8840) ──▶ model
+                           │
+                           └──▶ agent-reach ──▶ outside search services (only when looking things up on the web)
+```
+
+Claude Code can already be pointed at another server with environment variables, and Splash speaks the same interface (Anthropic's `/v1/messages`). `claude-local` is a bash script that only does the following, then hands the work to `claude`:
+
+1. **Point to this machine**: points Claude Code's server address at Splash, with your local key.
+2. **Ask how much the model can read**: asks Splash for the context size and tells Claude Code. If it cannot get it, it does not tell Claude Code and says so on the first line, instead of guessing.
+3. **Shrink the opening prompt**: does not load connectors and plugin tools. They make up most of the opening prompt, and a local model has to reread it every turn.
+4. **Tell the model who it is**: Claude Code's prompt says "you are Claude", and the model repeats that. `claude-local` adds a correction.
+5. **Turn off the built-in web search**: that feature runs on Anthropic's servers and fails when connected to a local server. The model is told to use `agent-reach` instead.
+
+### What stays on this Mac and what goes out
+
+Conversations, code and file contents go only to Splash on `127.0.0.1` (this Mac itself). What goes out: the search terms and the URLs to read when the model looks things up on the web. `claude-local` also asks Claude Code to turn off nonessential connections, but whether Claude Code itself makes no outside connections at all has not been verified.
+
+## The author's own setup: a gateway in front
+
+Connecting directly to Splash as above is enough. This section only describes another architecture.
+
+```
+claude-local, other tools ──▶ gateway (fixed name main) ──▶ Splash ──▶ the model currently loaded
+```
+
+- **Why there is only one fixed name**: every tool knows only `main`. When the model behind it is switched from the panel, no tool needs its settings changed.
+- **What the gateway adds to the model list**: the `main` entry in `GET /v1/models` has extra `status.serves_title` (which model it actually is now) and `status.context_tokens` (its context size). So `claude-local` can name the model without `--title`, and the name follows when the model changes.
+- **Where `claude-local` reads it**: when there is no config file of its own, it reads `LLM_BASE_URL` and `LLM_API_KEY` from `~/.config/macmini-setup/llm.env`, and uses `main` as the model name.
+
+## Reference
+
+### What `claude-local` does to Claude Code
+
+| Item | Details |
+|---|---|
+| Environment variables set | `ANTHROPIC_BASE_URL` (Splash's address), `ANTHROPIC_AUTH_TOKEN` (the key; the word `local` when no key is set), `ANTHROPIC_MODEL` and `ANTHROPIC_DEFAULT_OPUS_MODEL`/`SONNET`/`HAIKU` (the model name), `CLAUDE_CODE_MAX_CONTEXT_TOKENS` (when the context can be read), `CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` |
+| Environment variables removed | `ANTHROPIC_API_KEY` (if present; a line is printed to say so) |
+| Options added | `--model <name>`, `--strict-mcp-config`, `--append-system-prompt <identity and search instructions>`, `--disallowedTools WebSearch` |
+| When you give the same kind of option yourself | `--mcp-config`/`--strict-mcp-config`: yours is used, and `--strict-mcp-config` is not added. `--disallowedTools`: yours is used, WebSearch is not added, and a reminder line is printed. `--append-system-prompt`: your text comes first, the identity instructions after it. `--append-system-prompt-file`: the identity instructions are not added, and a reminder line is printed |
+| When nothing is added | `claude` subcommands (`mcp`, `plugin`, `auth`…) are passed through unchanged, and the environment variables above are not set. Words after `--` are put at the end unchanged |
+| `claude-local`'s own subcommands | `doctor`, `setup`, `update`, `uninstall` (for Claude Code's commands of the same name, use `claude doctor`, `claude update`) |
+| Where the model's name comes from | `title` in the config file; if none, the gateway's `status.serves_title`; if none, the model name |
+| Where the context comes from | from that model's entry in `GET /v1/models`: `status.context_tokens` (gateway), `context_length`, `max_model_len` (Splash), whichever is the first positive integer; if none, it is treated as unknown |
+
+### Configuration
+
+The config file `~/.config/claude-local/config` is written by `claude-local setup` (permissions 600; when rewritten, the old one is saved as `config.bak`):
+
+| Field | `setup` option | Description |
+|---|---|---|
+| `base_url` | `--base-url` | Splash's address; a trailing `/v1` is removed, and `http://` is added if missing |
+| `model` | `--model` | Splash's `--served-model-name` |
+| `api_key_file` | `--key-file` | Full path of the key file (the first line is read); the key itself is not written to the config file |
+| `title` | `--title` | The model's name |
+
+Read order: the config file → when there is no config file, or it has no `base_url`, `~/.config/macmini-setup/llm.env` (the author's gateway). The address and the key always come from the same place.
+
+Environment variables: `CLAUDE_LOCAL_MCP=1` (load connectors and plugin tools), `CLAUDE_LOCAL_REF` (which version `update` and the installer fetch, default `main`). When `XDG_CONFIG_HOME` or `XDG_DATA_HOME` is set, the config file and the install record go there.
+
+### Do you need to sign in
+
+On the test machine, `claude-local -p "…" </dev/null` was run with a brand-new user folder that had never signed in: no Anthropic account sign-in was needed, and it answered directly. What screens interactive mode (running `claude-local` directly) shows the first time on a fresh Claude Code install, and what to choose, has not been tested.
+
+### Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | Normal (`doctor`: all passed) |
+| 1 | `doctor` has an item that failed; `uninstall` cannot find its own install record; `update` download failed |
+| 2 | Not configured, key file not found, or wrong options to `setup`/`uninstall` |
+| 3 | Cannot connect to the server, or the server does not have that model (Claude Code is not started) |
+| 127 | `claude` not found |
+| 130, 143 | Interrupted before start by Ctrl-C (130) or by a request to terminate (143) |
+| Other | Claude Code's own exit code |
+
+`install.sh`: 0 done (also 0 when Claude Code is not installed and the install command is printed); 1 download failed, or the target location is another program and its backup file name already exists; 2 wrong options.
+
+### File locations
+
+| File | Purpose |
+|---|---|
+| `~/.local/bin/claude-local` | The program itself (`install.sh --prefix <dir>` changes the location) |
+| `~/.config/claude-local/config` | Configuration |
+| `~/.config/claude-local/splash.key` | The key made in step 4 |
+| `~/.local/share/claude-local/install` | Install record: where it was installed, what it replaced, which link it created; `uninstall` uses it to restore |
+| `~/.claude/skills/agent-reach` | Link created by the installer (when `agent-reach` was installed and this link did not already exist) |
+| `~/models/qwen4/` | The model downloaded in step 3 (37.7 GB) |
+| `~/Library/Caches/Splash/prefix-cache/` | Splash's disk cache: long preceding text it has read is stored here, so it does not need rereading after a restart. Splash sets the size from free disk space, up to 32 GB; currently 18 GB on the test machine. `--max-cache-disk-writes 100G` in step 5 means at most 100 GB written per day; after that, only memory is used for the rest of the day |
+| `~/Library/Application Support/Splash/` | Splash's records from preparing the model (about 160 MB on the test machine) |
+
+### Security
+
+- Splash listens only on `127.0.0.1` and requires the key; other machines cannot connect.
+- The key file has permissions 600. When `claude-local` passes the key to `curl` it uses a temporary file only it can read, not the command line (command lines are visible with `ps`), and deletes it on exit or interruption. When Splash is started, the key is in the environment variable `SPLASH_API_KEY`, also not on the command line.
+- The key exists in Claude Code's environment as `ANTHROPIC_AUTH_TOKEN`, so commands the model runs through the Bash tool can read it. This key can only be used to connect to Splash on this Mac.
+- `ANTHROPIC_API_KEY` in the environment is not sent to the local server.
+- **What gets downloaded and run**:
+  - The install command in step 6 and `claude-local update` fetch the latest program from the `main` branch of `raw.githubusercontent.com/miles990/claude-local`, with no fixed version.
+  - The installer uses `uv` to install `agent-reach` from the latest release of `github.com/Panniantong/Agent-Reach`, and runs `agent-reach setup`. With `--no-skills` it does not.
+  - To pin a version, install from a tag (and add the same `CLAUDE_LOCAL_REF` to `update` later):
+
+    ```sh
+    curl -fsSL https://raw.githubusercontent.com/miles990/claude-local/v0.3.1/install.sh | CLAUDE_LOCAL_REF=v0.3.1 bash -s -- --no-doctor
+    ```
+
+- When the installer runs through a pipe (`curl … | bash`), it always downloads the program again and does not use a file of the same name in the current folder; if the download is interrupted, nothing runs half-way.
+
+### Memory and speed
+
+Measured on the test machine. Only Splash's `--expert-memory` needs tuning:
+
+| `--expert-memory` | Prose (tokens/s) | Code (tokens/s) | Notes |
+|---|---|---|---|
+| 8G | 35.8 | 58.0 | |
+| 12G | 41.7 | 98.9 | |
+| 13G | 46.2 | 130.8 | The value used in step 5; 22.3 GB resident, 20–22% free |
+| 16G | 44.2 | 136.5 | Only 11% of memory free |
+
+For the other measured numbers, see [Test results on this machine](#test-results-on-this-machine).
+
+### How much context you can use
+
+The model's limit is 1,048,576 tokens, and Splash opens it to this limit by default; what does not fit in memory is written to disk. Measured on the test machine:
+
+- Claude Code's opening prompt is about 23,000 tokens per turn; with connectors loaded it depends on how many are loaded, and the author's machine measured about 115,000.
+
+## Limitations
+
+- The built-in web search does not work; when using `agent-reach`, search terms leave this Mac.
+- How to start Splash automatically at boot is not described (no command verified to work on its own); do step 5 by hand each time before use.
+- Whether Splash runs when started without the image file or the small speed-up model has not been tried; the test machine always used all three.
+- The program's messages are in Traditional Chinese only.
+- All numbers were measured on the [test machine](#test-machine) above.
+
+## Uninstall
+
+```sh
+claude-local uninstall
+```
+
+This removes `claude-local`, puts back what the install replaced, and removes the `~/.claude/skills/agent-reach` link created during install; the configuration is kept. To delete the configuration too: `claude-local uninstall --purge`.
+
+Other things to handle yourself:
+
+| Item | How to remove |
+|---|---|
+| Splash | Press Ctrl-C in its window to stop it, then `brew uninstall splash` |
+| Model files (37.7 GB) | `rm -r ~/models/qwen4` |
+| Splash's disk cache (up to 32 GB) and records | Stop Splash first, then `rm -r ~/Library/Caches/Splash ~/Library/Application\ Support/Splash` |
+| Key | `rm ~/.config/claude-local/splash.key` |
+| `agent-reach` itself | `agent-reach uninstall` |
+
+## License and disclaimer
+
+MIT license, see [LICENSE](LICENSE).
+
+Unofficial tool, not affiliated with Anthropic. Anthropic does not support using Claude Code with non-Claude models; please do not contact them about problems.
+
+Tests: `test/run.sh` (needs bash, curl, perl, python3).
