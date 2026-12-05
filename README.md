@@ -62,7 +62,7 @@ claude-local setup --base-url http://127.0.0.1:9000 --model my-model --key-file 
 
 | | 開場提示 | 第一句回答 |
 |---|---|---|
-| 預設（不載連接器） | 每輪約 23K token | 沒有快取時 8–10 秒，有快取時 1–2 秒；機器同時在忙別的事時量到 42 秒 |
+| 預設（不載連接器） | 每輪約 23K token | 早上量到沒有快取時 8–10 秒、有快取時 1–2 秒；同一天稍後同樣的設定量到 17–42 秒，原因沒有查 |
 | `CLAUDE_LOCAL_MCP=1`（作者載了很多連接器） | 約 115K token | 整段重讀時 81 秒 |
 
 修一個檔案的小工作：4–5 輪、14–68 秒。用 `agent-reach` 查天氣：2 輪、7–36 秒。上下文開 64K 或 128K 再載 115K 的連接器，Claude Code 會不停整理前文然後失敗。
@@ -165,7 +165,7 @@ Measured on one machine only: Mac mini, 32GB, a 35B MoE model, 1024K context, Cl
 
 | | opening prompt | first answer |
 |---|---|---|
-| default (no connectors) | about 23K tokens per turn | 8–10 s uncached, 1–2 s cached; 42 s measured once while the machine was busy with other work |
+| default (no connectors) | about 23K tokens per turn | 8–10 s uncached and 1–2 s cached in the morning; 17–42 s later the same day with the same setup, cause not investigated |
 | `CLAUDE_LOCAL_MCP=1` (the author has many connectors) | about 115K tokens | 81 s when re-read in full |
 
 A small one-file fix: 4–5 turns, 14–68 s. A weather lookup through `agent-reach`: 2 turns, 7–36 s. A 64K or 128K context with the 115K connector prompt makes Claude Code compact endlessly and fail.
