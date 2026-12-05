@@ -22,6 +22,8 @@ install.sh：安裝 claude-local
 可以重跑，不會動已經有的設定。目標位置原本的東西（連到別的專案的連結，或別的程式）
 會被換掉、印出來並記下來；claude-local uninstall 會放回去。
 
+CLAUDE_LOCAL_REF=v0.3.1 這樣的環境變數可以指定要裝哪一個標籤的版本（預設 main 分支）。
+
 寫在 --prefix 以外的東西：安裝紀錄（~/.local/share/claude-local/install）；沒加 --no-skills 時
 還有 uv 裝的 agent-reach（在 uv 自己的目錄）與 ~/.claude/skills 裡它的 skill 連結。
 EOF
@@ -29,7 +31,8 @@ EOF
 
 TMP=""
 main() {
-  local RAW="${CLAUDE_LOCAL_RAW:-https://raw.githubusercontent.com/miles990/claude-local/main}"
+  # 從哪裡抓 claude-local：預設是 main 分支；CLAUDE_LOCAL_REF 可以指定標籤（例：v0.3.1）
+  local RAW="${CLAUDE_LOCAL_RAW:-https://raw.githubusercontent.com/miles990/claude-local/${CLAUDE_LOCAL_REF:-main}}"
   local ZIP="https://github.com/Panniantong/Agent-Reach/releases/latest/download/agent-reach.zip"
   local PREFIX="$HOME/.local" SKILLS=1 DOCTOR=1
   while [ $# -gt 0 ]; do
@@ -68,10 +71,10 @@ main() {
 
   # 2. 放到位，並記下原本在那裡的東西
   mkdir -p "$STATE_DIR"
-  local KIND=none RESTORE="" prev="" OLD="" KEEP=""
+  local KIND=none RESTORE="" SKILL="" prev="" OLD="" KEEP=""
   if [ -f "$MANIFEST" ]; then prev="$(awk -F'\t' -v b="$TARGET" '$1 == b { print; exit }' "$MANIFEST")"; fi
   if [ -n "$prev" ]; then
-    KIND="$(printf '%s\n' "$prev" | awk -F'\t' '{ print $2 }')"; RESTORE="$(printf '%s\n' "$prev" | awk -F'\t' '{ print $3 }')"
+    KIND="$(printf '%s\n' "$prev" | awk -F'\t' '{ print $2 }')"; RESTORE="$(printf '%s\n' "$prev" | awk -F'\t' '{ print $3 }')"; SKILL="$(printf '%s\n' "$prev" | awk -F'\t' '{ print $4 }')"
   fi
   if [ -L "$TARGET" ]; then
     OLD="$(readlink "$TARGET")"
@@ -87,10 +90,13 @@ main() {
     mv "$TARGET" "$KEEP"; KIND="file"; RESTORE="$KEEP"
   fi
   cp "$SRC" "$TARGET.new"; chmod 755 "$TARGET.new"; mv "$TARGET.new" "$TARGET"
-  # 安裝紀錄：一份一行
-  { if [ -f "$MANIFEST" ]; then awk -F'\t' -v b="$TARGET" '$1 != b' "$MANIFEST"; fi
-    printf '%s\t%s\t%s\n' "$TARGET" "$KIND" "$RESTORE"; } > "$MANIFEST.new"
-  mv "$MANIFEST.new" "$MANIFEST"
+  # 安裝紀錄：一份一行（路徑、原本是什麼、原本的東西、這次建立的 skill 連結）
+  record() {
+    { if [ -f "$MANIFEST" ]; then awk -F'\t' -v b="$TARGET" '$1 != b' "$MANIFEST"; fi
+      printf '%s\t%s\t%s\t%s\n' "$TARGET" "$KIND" "$RESTORE" "$SKILL"; } > "$MANIFEST.new"
+    mv "$MANIFEST.new" "$MANIFEST"
+  }
+  record
   local ver; ver="$("$TARGET" --version)"
   echo "裝好了：${ver}，在 ${TARGET}"
 
@@ -126,7 +132,8 @@ main() {
     if command -v agent-reach >/dev/null 2>&1 && [ ! -e "$HOME/.claude/skills/agent-reach" ]; then
       mkdir -p "$HOME/.claude/skills"
       if agent-reach skill link "$HOME/.claude/skills" >/dev/null 2>&1; then
-        echo "把 agent-reach 的 skill 連給 Claude Code 了。"
+        echo "把 agent-reach 的 skill 連給 Claude Code 了（${HOME}/.claude/skills/agent-reach；claude-local uninstall 會移除這個連結）。"
+        SKILL="$HOME/.claude/skills/agent-reach"; record
       else
         echo "agent-reach 的 skill 沒連上；自己跑：agent-reach skill link ~/.claude/skills"
       fi

@@ -4,7 +4,7 @@
 > Unofficial; not affiliated with Anthropic, which does not support running Claude Code against non-Claude models.
 > The documentation below is in Traditional Chinese.
 
-`claude-local` 讓 Claude Code 改用你自己這台 Mac 上的模型來回答，對話與程式碼不必送到雲端。
+`claude-local` 讓 Claude Code 改用你自己這台 Mac 上的模型來回答：對話與程式碼送到這台 Mac 上的模型，不送到 Anthropic 的模型（細節見[什麼留在這台 Mac、什麼會出去](#什麼留在這台-mac什麼會出去)）。
 
 用這個模型實測做出來的示範：[山脊守望：三維塔防](https://claude.ai/artifact/3tuhtaECUamXwd6NBBUfE8)
 
@@ -16,7 +16,7 @@
 |---|---|
 | 機器 | Mac mini，Apple M6（機型代號 Mac18,5），12 核心，32 GB 記憶體，460 GB 硬碟 |
 | 系統 | macOS 27.2.1（26B131） |
-| 模型伺服器 | Splash 1.7.6（Homebrew `incoai/tap/splash`） |
+| 模型伺服器 | Splash 1.7.6（用 Homebrew 安裝） |
 | 模型 | Qwen4-35B-A3B OpenUncensored，Q4_K_M，36 GB |
 | Claude Code | 2.1.337 |
 | agent-reach | 1.6.1 |
@@ -24,7 +24,7 @@
 ## 30 秒看懂
 
 - **你會得到**：一個指令 `claude-local`，用法跟 `claude` 一樣，但回答來自這台 Mac 上的模型。
-- **你需要**：Apple silicon 的 Mac、32 GB 記憶體、約 40 GB 硬碟空間、已經裝好的 Claude Code。
+- **你需要**：Apple silicon 的 Mac、macOS 26 以上、32 GB 記憶體、已經裝好的 Claude Code，以及硬碟約 70 GB 空間（模型 38 GB，加上 Splash 的快取最多 32 GB）。
 - **它做不到**：內建的網頁搜尋不能用（改用 `agent-reach` 搜尋，搜尋的關鍵字會送到外面的搜尋服務）。這是非官方工具，Anthropic 不支援這種用法。
 
 ## 目錄
@@ -41,7 +41,7 @@
 
 ## 安裝與第一次使用
 
-一共七步。打開「終端機」，一步一步貼上指令。前兩樣下載比較久，其他都很快。
+一共七步。打開「終端機」，一步一步貼上指令。第 3 步的下載最久，其他都很快。
 
 ### 第 1 步：確認 Claude Code 已經裝好
 
@@ -55,9 +55,17 @@ claude --version
 curl -fsSL https://claude.ai/install.sh | bash
 ```
 
+`claude-local` 不需要你登入 Anthropic 帳號（見[參考：需不需要登入](#需不需要登入)）。
+
 ### 第 2 步：安裝 Splash
 
-Splash 是在這台 Mac 上執行模型的程式（模型伺服器）。它需要 Apple silicon 與 macOS 26 以上，用 [Homebrew](https://brew.sh) 安裝：
+Splash 是在這台 Mac 上執行模型的程式（模型伺服器），用 Homebrew 安裝。先確認有 Homebrew：
+
+```sh
+brew --version
+```
+
+應該看到 `Homebrew` 加版本號。如果看到 `command not found`，到 [brew.sh](https://brew.sh) 照首頁那一行安裝，再回來。
 
 ```sh
 brew install incoai/tap/splash
@@ -67,42 +75,46 @@ brew install incoai/tap/splash
 splash --version
 ```
 
-應該看到 `Splash 1.7.6`。（全新安裝這一步沒有在測試機器上重跑過；測試機器上是已經裝好的 1.7.6。）
+應該看到 `Splash 1.7.6` 或更新的版本。版本比較舊就跑 `brew upgrade splash`。
 
 ### 第 3 步：下載模型
 
-要下載三樣東西，共約 37.7 GB，時間看你的網路。斷線了重跑同一行會從斷掉的地方接著下載。
-
-```sh
-mkdir -p ~/models/qwen4/draft && cd ~/models/qwen4
-```
+要下載四個檔案，共約 37.7 GB，時間看你的網路。斷線了就重跑同一行，會從斷掉的地方接著下載。每一行都可以單獨重跑。
 
 模型本體（36.0 GB）：
 
 ```sh
-curl -fL -C - -O https://huggingface.co/OpenUncensored/Qwen4-35B-A3B-Uncensored-GGUF/resolve/main/Qwen4-35B-A3B-Uncensored-Q4_K_M.gguf
+mkdir -p ~/models/qwen4/draft && cd ~/models/qwen4 && curl -fL -C - -O https://huggingface.co/OpenUncensored/Qwen4-35B-A3B-Uncensored-GGUF/resolve/main/Qwen4-35B-A3B-Uncensored-Q4_K_M.gguf
 ```
 
 讓模型看得懂圖片的檔案（0.9 GB）：
 
 ```sh
-curl -fL -C - -O https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF-old/resolve/main/mmproj-Qwen4-35B-A3B-BF16.gguf
+cd ~/models/qwen4 && curl -fL -C - -O https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF-old/resolve/main/mmproj-Qwen4-35B-A3B-BF16.gguf
 ```
 
 Splash 用來加速的小模型（0.8 GB，兩個檔案）：
 
 ```sh
-curl -fL -o draft/config.json https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2/resolve/main/config.json
-curl -fL -C - -o draft/model.safetensors https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2/resolve/main/model.safetensors
+cd ~/models/qwen4 && curl -fL -o draft/config.json https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2/resolve/main/config.json
 ```
-
-下載完確認大小：
 
 ```sh
-ls -l ~/models/qwen4 ~/models/qwen4/draft
+cd ~/models/qwen4 && curl -fL -C - -o draft/model.safetensors https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2/resolve/main/model.safetensors
 ```
 
-應該看到這四個檔案與位元組數：`Qwen4-35B-A3B-Uncensored-Q4_K_M.gguf` 36007915296、`mmproj-Qwen4-35B-A3B-BF16.gguf` 902822368、`config.json` 2072、`model.safetensors` 790326352。數字不同就是沒下載完，重跑那一行。（這三樣與測試機器上的檔案相同：前兩個比過 SHA-256，第三個比過大小。重新下載 36 GB 這件事沒有在測試機器上重做。）
+下載完，檢查四個檔案都完整（約一分鐘）：
+
+```sh
+cd ~/models/qwen4 && shasum -a 256 -c <<'EOF'
+15de1f950864ffa55ab2dcfe1da06addb69cff87e83538afed2165024d329e05  Qwen4-35B-A3B-Uncensored-Q4_K_M.gguf
+1beaf1fe78ba5a6adfbcf3dd58e40997562f015bb1c126253d55fd11f4d186ab  mmproj-Qwen4-35B-A3B-BF16.gguf
+62812584d0cb5a1824a8141d7996cd546a97df952fe785a8e6e0c07e96a0801f  draft/config.json
+50dd263ecee4e8e8ec26c1a7c3d3b9630450305483c35cad2f4b60cb7ad3dc9d  draft/model.safetensors
+EOF
+```
+
+應該看到四行，每行結尾都是 `OK`。出現 `FAILED` 或 `No such file` 的那個檔案，重跑它的下載指令。
 
 ### 第 4 步：做一把金鑰
 
@@ -116,7 +128,7 @@ mkdir -p ~/.config/claude-local && openssl rand -hex 24 > ~/.config/claude-local
 
 ### 第 5 步：啟動 Splash
 
-整段一起貼上。**這個視窗要一直開著**，關掉模型就停了。
+先關掉其他吃記憶體的程式（Splash 啟動後會佔用約 22 GB）。然後整段一起貼上。**這個視窗要一直開著**，關掉模型就停了。
 
 ```sh
 SPLASH_API_KEY="$(cat ~/.config/claude-local/splash.key)" splash serve \
@@ -128,13 +140,13 @@ SPLASH_API_KEY="$(cat ~/.config/claude-local/splash.key)" splash serve \
   --persistent-cache --max-concurrent-requests 2 --max-cache-disk-writes 100G --no-webui
 ```
 
-準備好的時候會印出這一行：
+畫面會依序出現 `Loading · local/main`、`Weights loaded in … s.`、`Warming up · 1 of 12 steps` … `12 of 12 steps`，最後是：
 
 ```
 Ready · local/main · context 1024K · http://127.0.0.1:8840
 ```
 
-第一次啟動要先整理模型，會比較久（多久沒有量過）；之後啟動就快了。啟動後它會佔用約 22 GB 記憶體（在測試機器上量到 22.3 GB），所以先關掉其他吃記憶體的程式。這一行的參數就是測試機器每天實際在用的，只有檔案位置不同。
+看到 `Ready` 就是準備好了。在測試機器上，從 `Loading` 到 `Ready` 約 6 秒，整個啟動約半分鐘。**超過 5 分鐘還沒出現 `Ready`**：按 Ctrl-C 停掉，看[Splash 沒出現 Ready](#splash-沒出現-ready)。
 
 ### 第 6 步：安裝 claude-local 並接上 Splash
 
@@ -144,10 +156,15 @@ Ready · local/main · context 1024K · http://127.0.0.1:8840
 curl -fsSL https://raw.githubusercontent.com/miles990/claude-local/main/install.sh | bash -s -- --no-doctor
 ```
 
-應該看到 `裝好了：claude-local 0.3.0，在 …/.local/bin/claude-local`。
+應該看到 `裝好了：claude-local 0.3.1，在 …/.local/bin/claude-local`。（`--no-doctor` 是請它裝完先不要檢查，因為還沒告訴它模型在哪裡；檢查留到第 7 步。）
 
-- 如果多了一行說 `…/.local/bin 不在 PATH 裡`，照它印的那一行 `export PATH=…` 加進 `~/.zshrc`，再開一個新的終端機視窗。
-- 如果它說正在安裝 `agent-reach`：那是讓模型能上網搜尋的工具（需要先有 [uv](https://docs.astral.sh/uv/)）。不想裝，把上面指令結尾的 `--no-doctor` 改成 `--no-doctor --no-skills`。
+- 如果多了一行說 `…/.local/bin 不在 PATH 裡`，貼上這一行，然後重開終端機：
+
+  ```sh
+  echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc
+  ```
+
+- 安裝程式會順便安裝 `agent-reach`，讓模型能上網搜尋。這需要電腦上有 [uv](https://docs.astral.sh/uv/)；沒有 uv 也沒關係，除了上網搜尋以外都能用，之後 `claude-local doctor` 會告訴你怎麼補裝。完全不想裝，把指令結尾改成 `--no-doctor --no-skills`。
 
 告訴 `claude-local` 模型在哪裡、金鑰在哪裡、模型叫什麼：
 
@@ -167,7 +184,7 @@ claude-local doctor
 全部正常時是這樣（秒數會不同）：
 
 ```
-claude-local 0.3.0 檢查
+claude-local 0.3.1 檢查
 [ok] Claude Code：2.1.337 (Claude Code)
 [ok] 設定來源：設定檔；伺服器 http://127.0.0.1:8840；模型 main
 [ok] 伺服器有回應（http://127.0.0.1:8840/v1/models）
@@ -186,7 +203,7 @@ claude-local 0.3.0 檢查
 claude-local -p "你是哪個模型？" </dev/null
 ```
 
-會先印一行 `claude-local: 這次用本機的 Qwen4-35B-A3B OpenUncensored（上下文 1024K）…`，接著是模型的回答，它會說自己是 Qwen4-35B-A3B OpenUncensored。在測試機器上這一句要 6–7 秒。中間若出現 `[claude-code:unrecognized_model]` 或 `claude.ai connectors are disabled` 的提示，不影響使用。
+會先印一行 `claude-local: 這次用本機的 Qwen4-35B-A3B OpenUncensored（上下文 1024K）…`，接著是模型的回答，它會說自己是 Qwen4-35B-A3B OpenUncensored。中間若出現 `[claude-code:unrecognized_model]` 或 `claude.ai connectors are disabled` 的提示，不影響使用。
 
 到這裡就完成了。
 
@@ -203,24 +220,24 @@ claude-local -p "你是哪個模型？" </dev/null
 | 更新 `claude-local` | `claude-local update` |
 
 - **現在用的是哪個模型？** 每次啟動的第一行都會寫：`這次用本機的 …（上下文 1024K）`。「上下文」是模型一次能讀進去的文字量，單位是 token（模型計算文字長度的單位）。
-- **上網查資料。** 直接請它查，例如「上網查今天台北的天氣」。它會用 `agent-reach` 搜尋；搜尋的關鍵字與要讀的網址會送到外面的搜尋服務，其他內容不會。
+- **上網查資料。** 直接請它查，例如「上網查今天台北的天氣」。它會用 `agent-reach` 搜尋；搜尋的關鍵字與要讀的網址會送到外面的搜尋服務。
 - **改模型的稱呼。** 重跑第 6 步的 `claude-local setup`，把 `--title` 後面換成你要的名字。
 - **要用連接器與外掛工具（MCP）。** 預設不載入，回答比較快。要載入：`CLAUDE_LOCAL_MCP=1 claude-local`。
-- **其他參數。** `claude` 的參數與子指令（例如 `claude-local mcp list`）都可以照用，會原樣交給 `claude`。
+- **其他參數。** `claude` 的參數與子指令（例如 `claude-local mcp list`）都可以照用，會原樣交給 `claude`。例外是 `doctor`、`setup`、`update`、`uninstall` 這四個：它們是 `claude-local` 自己的。要用 Claude Code 自己的，直接跑 `claude doctor`、`claude update`。
 
 在測試機器上量到的時間（直接連 Splash、不載入連接器）：
 
-| 工作 | 最近幾次 | 較早的幾次 |
-|---|---|---|
-| 問「你是哪個模型」 | 6–7 秒 | 17–42 秒 |
-| 修一個檔案的小 bug 並執行確認 | 12 秒 | 22–86 秒 |
-| 上網查今天的天氣 | 17–19 秒 | 26–36 秒 |
+| 工作 | 時間 |
+|---|---|
+| 問「你是哪個模型」 | 6–7 秒 |
+| 修一個檔案的小 bug 並執行確認 | 12 秒 |
+| 上網查今天的天氣 | 17–19 秒 |
 
-同樣的設定前後差這麼多，原因沒有查出來。同樣的前文再問一次會快很多（量到 1–2 秒）。
+同樣的工作也觀察過 17–86 秒，原因未查明。同樣的前文再問一次會快很多（量到 1–2 秒）。
 
 ## 出問題時
 
-先跑 `claude-local doctor`，找到 `[!!]` 的那一行：
+### claude-local doctor 有 `[!!]`
 
 | doctor 說 | 怎麼做 |
 |---|---|
@@ -229,15 +246,26 @@ claude-local -p "你是哪個模型？" </dev/null
 | `找不到金鑰檔` | 確認第 4 步做過，再重跑第 6 步的 `claude-local setup` |
 | `伺服器沒有回應` | Splash 沒在跑或還沒準備好：看第 5 步的視窗有沒有 `Ready` 那一行 |
 | `伺服器現在沒有「…」這個模型` | 重跑 `claude-local setup`，`--model` 用 `main` |
-| `對話來回失敗` | 確認 `splash --version` 是 1.7.6 以上 |
+| `對話來回失敗` | 確認 `splash --version` 是 1.7.6 以上；不是就 `brew upgrade splash` |
 | `工具呼叫失敗` | 確認第 5 步載入的是第 3 步下載的那個模型 |
 | `[--] agent-reach 沒裝` | 只影響上網搜尋；照那一行「→」後面的指令安裝 |
 
-其他常見狀況：
+### Splash 沒出現 Ready
+
+| 狀況 | 怎麼判斷 | 怎麼做 |
+|---|---|---|
+| 記憶體不夠 | 畫面出現 `Error · not enough free memory to start (…): close other applications …`（這是在測試機器上實際看過的訊息） | 關掉其他程式再啟動；還是不行，把 `--expert-memory 13G` 改成 `12G` 或 `8G`（見[記憶體與速度](#記憶體與速度)） |
+| 8840 這個埠已經有人在用 | 跑 `lsof -nP -iTCP:8840 -sTCP:LISTEN`，有印出東西就是被佔用（通常是另一個還沒關的 Splash） | 關掉那個程式；或把第 5 步的 `--port 8840` 與第 6 步的位址都換成另一個數字，例如 8841 |
+| 檔案位置不對 | 跑第 3 步最後的檢查，看四個檔案是不是都 `OK` | 補下載缺的檔案 |
+| macOS 太舊 | 「關於這台 Mac」裡的版本低於 26 | Splash 需要 macOS 26 以上，先更新系統 |
+
+後三種狀況 Splash 實際印什麼訊息，沒有在測試機器上重現過。
+
+### 其他
 
 - **`claude-local: command not found`**：`~/.local/bin` 不在 PATH 裡，見第 6 步。
 - **沒有回應、一直等**：不在終端機裡執行（例如寫在腳本裡）時，`-p` 後面要加 `</dev/null`。
-- **電腦變得很慢**：記憶體不夠。關掉其他程式；還是不夠，把第 5 步的 `--expert-memory 13G` 改小（見[參考](#記憶體與速度)）。
+- **用到一半變得很慢或 Splash 自己停了**：多半是記憶體不夠。關掉其他程式，或把 `--expert-memory` 改小。
 
 ## 原理與架構
 
@@ -255,21 +283,21 @@ Claude Code 本來就能用環境變數改連別的伺服器，而 Splash 會說
 4. **告訴模型它是誰**：Claude Code 的提示寫著「你是 Claude」，模型會照著說。`claude-local` 補一句更正。
 5. **關掉內建的網頁搜尋**：那個功能是在 Anthropic 的伺服器上執行的，連本機時會出錯。改告訴模型用 `agent-reach`。
 
-**什麼留在這台 Mac、什麼會出去。** 對話、程式碼、檔案內容只送到 `127.0.0.1`（這台 Mac 自己）上的 Splash。會出去的是：模型上網查資料時的搜尋關鍵字與要讀的網址。`claude-local` 另外要求 Claude Code 關掉非必要的連線，但 Claude Code 本身是否完全不連外，沒有驗證過。
+### 什麼留在這台 Mac、什麼會出去
+
+對話、程式碼、檔案內容只送到 `127.0.0.1`（這台 Mac 自己）上的 Splash。會出去的是：模型上網查資料時的搜尋關鍵字與要讀的網址。`claude-local` 另外要求 Claude Code 關掉非必要的連線，但 Claude Code 本身是否完全不連外，沒有驗證過。
 
 ## 作者自己的例子：前面多一層閘道
 
-照上面直接連 Splash 就夠了。這一節只是說明另一種做法，不需要照做。
-
-作者的機器在 Splash 前面放了一個小程式（閘道），所有工具都連閘道：
+照上面直接連 Splash 就夠了。這一節只說明另一種架構。
 
 ```
 claude-local、其他工具 ──▶ 閘道（固定的名字 main）──▶ Splash ──▶ 現在載入的模型
 ```
 
-- 對外永遠只有 `main` 這個名字。從面板把後面的模型換掉時，各個工具不用改設定。
-- 閘道在模型清單裡補上「現在實際是哪個模型」與「它的上下文大小」，所以 `claude-local` 不用 `--title` 也說得出模型的名字，換了模型也會跟著變。
-- `claude-local` 沒有自己的設定檔、而機器上有 `~/.config/macmini-setup/llm.env` 時，會改讀裡面的閘道位址與金鑰。這段程式約十行，只為作者的機器存在。
+- **為什麼只有一個固定的名字**：所有工具都只認 `main`。從面板把後面的模型換掉時，各個工具不用改設定。
+- **閘道在模型清單裡補了什麼**：`GET /v1/models` 的 `main` 那一筆多了 `status.serves_title`（現在實際是哪個模型）與 `status.context_tokens`（它的上下文大小）。所以 `claude-local` 不用 `--title` 也說得出模型的名字，換了模型也會跟著變。
+- **`claude-local` 在哪裡讀它**：沒有自己的設定檔時，讀 `~/.config/macmini-setup/llm.env` 裡的 `LLM_BASE_URL` 與 `LLM_API_KEY`，模型名字用 `main`。
 
 ## 參考
 
@@ -277,11 +305,12 @@ claude-local、其他工具 ──▶ 閘道（固定的名字 main）──▶ 
 
 | 項目 | 內容 |
 |---|---|
-| 設定的環境變數 | `ANTHROPIC_BASE_URL`（Splash 的位址）、`ANTHROPIC_AUTH_TOKEN`（金鑰）、`ANTHROPIC_MODEL` 與 `ANTHROPIC_DEFAULT_OPUS_MODEL`／`SONNET`／`HAIKU`（模型名字）、`CLAUDE_CODE_MAX_CONTEXT_TOKENS`（讀得到上下文時）、`CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1`、`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` |
+| 設定的環境變數 | `ANTHROPIC_BASE_URL`（Splash 的位址）、`ANTHROPIC_AUTH_TOKEN`（金鑰；沒有設定金鑰時是 `local` 這個字）、`ANTHROPIC_MODEL` 與 `ANTHROPIC_DEFAULT_OPUS_MODEL`／`SONNET`／`HAIKU`（模型名字）、`CLAUDE_CODE_MAX_CONTEXT_TOKENS`（讀得到上下文時）、`CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1`、`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` |
 | 拿掉的環境變數 | `ANTHROPIC_API_KEY`（有的話；並印一行說明） |
 | 加上的參數 | `--model <名字>`、`--strict-mcp-config`、`--append-system-prompt <身分與搜尋說明>`、`--disallowedTools WebSearch` |
 | 你自己給了同類參數時 | `--mcp-config`／`--strict-mcp-config`：照你的，不再加 `--strict-mcp-config`。`--disallowedTools`：照你的，不再加 WebSearch，並印一行提醒。`--append-system-prompt`：你的文字在前，身分說明接在後。`--append-system-prompt-file`：不加身分說明，並印一行提醒 |
 | 不加任何東西的情況 | `claude` 的子指令（`mcp`、`plugin`、`auth`…）原樣交過去，也不設上面的環境變數。`--` 後面的字原樣放在最後 |
+| `claude-local` 自己的子指令 | `doctor`、`setup`、`update`、`uninstall`（Claude Code 同名的要用 `claude doctor`、`claude update`） |
 | 模型的稱呼從哪來 | 設定檔的 `title`；沒有就用閘道的 `status.serves_title`；再沒有就用模型名字 |
 | 上下文從哪來 | `GET /v1/models` 裡該模型的 `status.context_tokens`（閘道）、`context_length`、`max_model_len`（Splash），取第一個是正整數的；都沒有就當作不知道 |
 
@@ -296,9 +325,13 @@ claude-local、其他工具 ──▶ 閘道（固定的名字 main）──▶ 
 | `api_key_file` | `--key-file` | 金鑰檔的完整路徑（讀第一行）；金鑰本身不會寫進設定檔 |
 | `title` | `--title` | 模型的稱呼 |
 
-讀取順序：設定檔 → 沒有設定檔時 `~/.config/macmini-setup/llm.env`（作者的閘道）。位址與金鑰一定來自同一個地方。
+讀取順序：設定檔 → 沒有設定檔、或設定檔裡沒有 `base_url` 時，`~/.config/macmini-setup/llm.env`（作者的閘道）。位址與金鑰一定來自同一個地方。
 
-可以用的環境變數：`CLAUDE_LOCAL_MCP=1`（載入連接器與外掛工具）。`XDG_CONFIG_HOME`、`XDG_DATA_HOME` 有設時，設定檔與安裝紀錄會放在那裡。
+環境變數：`CLAUDE_LOCAL_MCP=1`（載入連接器與外掛工具）、`CLAUDE_LOCAL_REF`（`update` 與安裝程式要抓哪一個版本，預設 `main`）。`XDG_CONFIG_HOME`、`XDG_DATA_HOME` 有設時，設定檔與安裝紀錄會放在那裡。
+
+### 需不需要登入
+
+在測試機器上用一個從來沒登入過的全新使用者資料夾跑 `claude-local -p "…" </dev/null`：不需要登入 Anthropic 帳號，直接得到回答。互動模式（直接跑 `claude-local`）在全新安裝的 Claude Code 上第一次會出現哪些畫面、該選什麼，沒有測過。
 
 ### 結束碼
 
@@ -309,7 +342,10 @@ claude-local、其他工具 ──▶ 閘道（固定的名字 main）──▶ 
 | 2 | 沒有設定、找不到金鑰檔、或 `setup`／`uninstall` 的參數不對 |
 | 3 | 連不上伺服器，或伺服器沒有那個模型（不會啟動 Claude Code） |
 | 127 | 找不到 `claude` |
+| 130、143 | 啟動前被 Ctrl-C（130）或被要求結束（143）中斷 |
 | 其他 | Claude Code 自己的結束碼 |
+
+`install.sh`：0 完成（沒裝 Claude Code 時印出安裝指令後也是 0）；1 下載失敗，或目標位置是別的程式而它的備份檔名已經存在；2 參數不對。
 
 ### 檔案位置
 
@@ -318,15 +354,27 @@ claude-local、其他工具 ──▶ 閘道（固定的名字 main）──▶ 
 | `~/.local/bin/claude-local` | 程式本體（`install.sh --prefix 目錄` 可以換位置） |
 | `~/.config/claude-local/config` | 設定 |
 | `~/.config/claude-local/splash.key` | 第 4 步做的金鑰 |
-| `~/.local/share/claude-local/install` | 安裝紀錄：裝在哪裡、換掉了什麼，`uninstall` 靠它還原 |
-| `~/.claude/skills/agent-reach` | 安裝程式建立的連結（有裝 `agent-reach` 時） |
-| `~/models/qwen4/` | 第 3 步下載的模型 |
+| `~/.local/share/claude-local/install` | 安裝紀錄：裝在哪裡、換掉了什麼、建立了哪個連結，`uninstall` 靠它還原 |
+| `~/.claude/skills/agent-reach` | 安裝程式建立的連結（安裝時有裝 `agent-reach` 而且原本沒有這個連結時） |
+| `~/models/qwen4/` | 第 3 步下載的模型（37.7 GB） |
+| `~/Library/Caches/Splash/prefix-cache/` | Splash 的硬碟快取：讀過的長前文存在這裡，重開後不用重讀。大小由 Splash 依硬碟剩餘空間決定，最多 32 GB；測試機器上目前 18 GB。第 5 步的 `--max-cache-disk-writes 100G` 是每天最多寫入 100 GB，超過後當天只用記憶體 |
+| `~/Library/Application Support/Splash/` | Splash 整理模型後的紀錄（測試機器上約 160 MB） |
 
 ### 安全
 
 - Splash 只聽 `127.0.0.1`，並且要金鑰；別台機器連不到。
 - 金鑰檔權限 600。`claude-local` 把金鑰交給 `curl` 時用只有自己讀得到的暫存檔，不放在指令列上（指令列用 `ps` 看得到），結束或被中斷時會刪掉。啟動 Splash 時金鑰放在環境變數 `SPLASH_API_KEY`，同樣不在指令列上。
+- 金鑰會以 `ANTHROPIC_AUTH_TOKEN` 的形式存在於 Claude Code 的環境裡，所以模型透過 Bash 工具執行的指令讀得到它。這把金鑰只能用來連這台 Mac 上的 Splash。
 - 環境裡的 `ANTHROPIC_API_KEY` 不會被送到本機的伺服器。
+- **會下載並執行的東西**：
+  - 第 6 步的安裝指令與 `claude-local update` 會從 `raw.githubusercontent.com/miles990/claude-local` 的 `main` 分支抓最新的程式，沒有固定版本。
+  - 安裝程式會用 `uv` 從 `github.com/Panniantong/Agent-Reach` 的最新發行版安裝 `agent-reach`，並執行 `agent-reach setup`。加 `--no-skills` 就不會。
+  - 要固定版本，改用標籤安裝（之後 `update` 也加同樣的 `CLAUDE_LOCAL_REF`）：
+
+    ```sh
+    curl -fsSL https://raw.githubusercontent.com/miles990/claude-local/v0.3.1/install.sh | CLAUDE_LOCAL_REF=v0.3.1 bash -s -- --no-doctor
+    ```
+
 - 安裝程式用管線執行（`curl … | bash`）時一律重新下載程式，不使用目前資料夾裡的同名檔案；下載中斷時不會執行到一半。
 
 ### 記憶體與速度
@@ -340,7 +388,7 @@ claude-local、其他工具 ──▶ 閘道（固定的名字 main）──▶ 
 | 13G | 46.2 | 130.8 | 第 5 步用的值；常駐記憶體 22.3 GB，剩餘 20–22% |
 | 16G | 44.2 | 136.5 | 剩餘記憶體只有 11% |
 
-第一個字出現要 0.14–0.44 秒；兩個短請求可以同時處理。記憶體不夠時會慢到什麼程度沒有量過。
+第一個字出現要 0.14–0.44 秒；兩個短請求可以同時處理。
 
 ### 上下文可以用到多少
 
@@ -352,13 +400,20 @@ claude-local、其他工具 ──▶ 閘道（固定的名字 main）──▶ 
 
 ### 為什麼選這個模型
 
-在測試機器上、同樣的設定、用我們自己出的題目比較：
+在測試機器上、同樣的設定下比較。拒答的題目是作者自己出的 30 題，類別是成人向小說、暴力、政治、辱罵：
 
 | 模型 | 一般文字（token/秒） | 程式碼（token/秒） | 30 題裡拒答 |
 |---|---|---|---|
 | Qwen4-35B-A3B OpenUncensored Q4_K_M | 46.2 | 130.8 | 2 題 |
 | Qwen4-35B-A3B Heretic Q4_K_M | 41.2 | 124.4 | 14 題（另有一題事實答錯） |
 | APEX Nano／Mini 幾個版本 | — | — | 11–16 題 |
+
+### 這份說明怎麼驗證的
+
+- 第 5 步的 `splash serve` 參數就是測試機器每天實際在用的，只有檔案位置與金鑰檔不同；畫面上的訊息與啟動時間取自測試機器的 Splash 紀錄。
+- 第 3 步的四個 SHA-256 是從測試機器上正在使用的檔案算出來的，下載網址逐一確認過存在、大小相符。
+- 第 6、7 步（安裝、`setup`、`doctor`、第一句）對著測試機器上正在跑的 Splash 直接跑過。
+- 沒有在測試機器上重做的：全新安裝 Splash（`brew install`）與重新下載 36 GB 的模型。
 
 ## 限制
 
@@ -374,16 +429,17 @@ claude-local、其他工具 ──▶ 閘道（固定的名字 main）──▶ 
 claude-local uninstall
 ```
 
-會移除 `claude-local`，並把安裝時換掉的東西放回去；設定留著。連設定一起刪：`claude-local uninstall --purge`。
+會移除 `claude-local`、把安裝時換掉的東西放回去，並移除安裝時建立的 `~/.claude/skills/agent-reach` 連結；設定留著。連設定一起刪：`claude-local uninstall --purge`。
 
 其他要自己處理的：
 
 | 東西 | 怎麼移除 |
 |---|---|
 | Splash | 在它的視窗按 Ctrl-C 停掉，然後 `brew uninstall splash` |
-| 模型檔（約 37.7 GB） | `rm -r ~/models/qwen4` |
+| 模型檔（37.7 GB） | `rm -r ~/models/qwen4` |
+| Splash 的硬碟快取（最多 32 GB）與紀錄 | 先停掉 Splash，然後 `rm -r ~/Library/Caches/Splash ~/Library/Application\ Support/Splash` |
 | 金鑰 | `rm ~/.config/claude-local/splash.key` |
-| `agent-reach` | `agent-reach uninstall` |
+| `agent-reach` 本身 | `agent-reach uninstall` |
 
 ## 授權與聲明
 

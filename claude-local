@@ -19,8 +19,9 @@
 # 非官方工具，與 Anthropic 無關；Anthropic 不支援拿 Claude Code 去接非 Claude 的模型。
 set -euo pipefail
 
-VERSION="0.3.0"
-RAW="${CLAUDE_LOCAL_RAW:-https://raw.githubusercontent.com/miles990/claude-local/main}"
+VERSION="0.3.1"
+# update 從哪裡抓：預設是 main 分支；CLAUDE_LOCAL_REF 可以指定標籤（例：v0.3.1）
+RAW="${CLAUDE_LOCAL_RAW:-https://raw.githubusercontent.com/miles990/claude-local/${CLAUDE_LOCAL_REF:-main}}"
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/claude-local"
 CONFIG="$CONFIG_DIR/config"
 STATE_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/claude-local"
@@ -274,11 +275,11 @@ cmd_update() {
   chmod 755 "$TMPD/new"; mv "$TMPD/new" "$me"
   echo "更新好了：${VERSION} → ${new:-?}"
 }
-# 安裝紀錄一行一份：路徑<TAB>種類<TAB>原本在那裡的東西
+# 安裝紀錄一行一份：路徑<TAB>種類<TAB>原本在那裡的東西<TAB>安裝時建立的 agent-reach skill 連結（沒有就空白）
 # （種類：none；link＝原本是連結，後面是它指到哪；file＝原本是別的程式，後面是它被搬去的路徑）。
 # uninstall 移除正在跑的這一份，並把它換掉的東西放回去。
 cmd_uninstall() {
-  local purge=0 me line kind rest a
+  local purge=0 me line kind rest skill a
   for a in "$@"; do
     case "$a" in --purge) purge=1 ;; *) say "uninstall 不認得 ${a}。用法：claude-local uninstall [--purge]"; return 2 ;; esac
   done
@@ -286,7 +287,7 @@ cmd_uninstall() {
   me="$(self_abs)"
   line="$(awk -F'\t' -v b="$me" '$1 == b { print; exit }' "$MANIFEST")"
   if [ -z "$line" ]; then say "這一份（${me}）不在安裝紀錄裡，所以沒有移除任何東西。紀錄裡有：$(awk -F'\t' '{ print $1 }' "$MANIFEST" | tr '\n' ' ')"; return 1; fi
-  kind="$(printf '%s\n' "$line" | awk -F'\t' '{ print $2 }')"; rest="$(printf '%s\n' "$line" | awk -F'\t' '{ print $3 }')"
+  kind="$(printf '%s\n' "$line" | awk -F'\t' '{ print $2 }')"; rest="$(printf '%s\n' "$line" | awk -F'\t' '{ print $3 }')"; skill="$(printf '%s\n' "$line" | awk -F'\t' '{ print $4 }')"
   rm -f "$me"; echo "移除了 ${me}。"
   case "$kind" in
     link)   # 同一個位置放回同樣的連結內容，指到的地方就跟原本一樣，不管現在人在哪個目錄
@@ -295,6 +296,8 @@ cmd_uninstall() {
     file)
       if [ -f "$rest" ]; then mv "$rest" "$me"; echo "把原本在這裡的程式放回去了：${me}"; else echo "原本的程式沒有放回去：備份 ${rest} 已經不在了。"; fi ;;
   esac
+  # 安裝時替 Claude Code 建立的 agent-reach skill 連結：還是連結才刪（agent-reach 本身不動）
+  if [ -n "$skill" ] && [ -L "$skill" ]; then rm -f "$skill"; echo "移除了安裝時建立的連結 ${skill}。"; fi
   tmpd
   awk -F'\t' -v b="$me" '$1 != b' "$MANIFEST" > "$TMPD/manifest" || true
   if [ -s "$TMPD/manifest" ]; then cat "$TMPD/manifest" > "$MANIFEST"; else rm -f "$MANIFEST"; rmdir "$STATE_DIR" 2>/dev/null || true; fi

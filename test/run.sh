@@ -247,12 +247,30 @@ for pct in 30 60 90 99; do
   PIPE_FROM="$H/cut.sh" pipe "$H"
   eq "$(find "$H" -type f ! -name cut.sh | head -2)" "" "install.sh cut off at $pct%: nothing is written"
 done
-# 有 uv、沒有 agent-reach：裝它並把 skill 連給 Claude Code
+# 有 uv、沒有 agent-reach：裝它、把 skill 連給 Claude Code；uninstall 只移除那個連結
 newhome; UV="$T/uv.$RANDOM"; mkdir -p "$UV"
-printf '#!/bin/sh\necho "uv $*" >> "%s/log"\nprintf "#!/bin/sh\\necho agent-reach \\$* >> %s/log\\n" > "%s/agent-reach"; chmod +x "%s/agent-reach"\n' "$UV" "$UV" "$UV" "$UV" > "$UV/uv"; chmod +x "$UV/uv"
+cat > "$UV/agent-reach.stub" <<EOS
+#!/bin/sh
+echo "agent-reach \$*" >> "$UV/log"
+[ "\$1 \$2" = "skill link" ] && ln -s "$UV" "\$3/agent-reach"
+exit 0
+EOS
+cat > "$UV/uv" <<EOS
+#!/bin/sh
+echo "uv \$*" >> "$UV/log"
+cp "$UV/agent-reach.stub" "$UV/agent-reach"; chmod +x "$UV/agent-reach"
+EOS
+chmod +x "$UV/uv"
 runp "$H" "$SUT/install.sh" PATH="$UV:$BASEPATH" -- --no-doctor
 has "安裝 agent-reach" "$OUT" "skills: says it installs agent-reach"; has "uv tool install https://github.com/Panniantong/Agent-Reach/releases/latest/download/agent-reach.zip" "$(cat "$UV/log")" "skills: the documented install command"
 has "agent-reach setup" "$(cat "$UV/log")" "skills: runs its setup"; has "agent-reach skill link $H/.claude/skills" "$(cat "$UV/log")" "skills: links the skill for Claude Code"
+has "$H/.claude/skills/agent-reach" "$(cat "$H/.local/share/claude-local/install")" "skills: the link it made is recorded"
+runp "$H" "$SUT/install.sh" PATH="$UV:$BASEPATH" -- --no-doctor; has "$H/.claude/skills/agent-reach" "$(cat "$H/.local/share/claude-local/install")" "skills: still recorded after a re-install"
+runp "$H" "$H/.local/bin/claude-local" PATH="$UV:$BASEPATH" -- uninstall; has "移除了安裝時建立的連結" "$OUT" "uninstall removes the skill link it made"; if [ ! -L "$H/.claude/skills/agent-reach" ] && [ -x "$UV/agent-reach" ]; then ok; else bad "…the link is gone, agent-reach itself is left alone"; fi
+# 連結本來就在（不是這次建立的）：不記錄，uninstall 不碰
+newhome; mkdir -p "$H/.claude/skills"; ln -s "$UV" "$H/.claude/skills/agent-reach"
+runp "$H" "$SUT/install.sh" PATH="$UV:$BASEPATH" -- --no-doctor; runp "$H" "$H/.local/bin/claude-local" PATH="$UV:$BASEPATH" -- uninstall
+if [ -L "$H/.claude/skills/agent-reach" ]; then ok; else bad "a skill link that was already there is not removed"; fi
 # 沒有 claude：印官方的安裝指令就停
 runp "$H" "$SUT/install.sh" PATH="$MIN" -- ; has "curl -fsSL https://claude.ai/install.sh | bash" "$OUT" "install without Claude Code: official command"; hasnt "檢查" "$OUT" "…and stops there"
 
