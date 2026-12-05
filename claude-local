@@ -7,20 +7,20 @@
 #                                      or Claude Code waits for standard input
 #   claude-local doctor                check everything, say what to do next
 #   claude-local setup                 write ~/.config/claude-local/config
-#   claude-local update | uninstall | --version
+#   claude-local update | uninstall | --version | --help
 #   anything else is passed to `claude` unchanged
 #
 # Settings, first match wins:
 #   1. environment: CLAUDE_LOCAL_BASE_URL, CLAUDE_LOCAL_API_KEY, CLAUDE_LOCAL_API_KEY_FILE, CLAUDE_LOCAL_MODEL
-#   2. ~/.config/claude-local/config   (base_url=, api_key=, api_key_file=, model=)
-#   3. auto-detect: a known local setup, then the usual local ports
+#   2. ~/.config/claude-local/config   (base_url=, api_key=, api_key_file=, model=, title=)
+#   3. auto-detect: a macmini-setup install on this machine (its llm.env), then the usual local ports
 # Other switches: CLAUDE_LOCAL_MCP=1 (load connectors and plugin tools), CLAUDE_LOCAL_LANG=zh|en.
 #
 # Unofficial. Not affiliated with Anthropic; Anthropic does not support running
 # Claude Code against non-Claude models.
 set -euo pipefail
 
-VERSION="0.1.0"
+VERSION="0.2.0"
 RAW="${CLAUDE_LOCAL_RAW:-https://raw.githubusercontent.com/miles990/claude-local/main}"
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/claude-local"
 CONFIG="$CONFIG_DIR/config"
@@ -30,9 +30,9 @@ PROBE_PORTS="${CLAUDE_LOCAL_PROBE_PORTS:-8080 1234 11434}"   # llama.cpp, LM Stu
 # Size of Claude Code's opening prompt, measured by the author (Claude Code 2.1.337):
 # about 23K tokens without connectors, about 115K with a large set of them. Add what
 # Claude Code keeps free for output and compaction and you get the windows below;
-# under them it warns. 80000 is an estimate, 160000 was hit in practice.
-FIT_LEAN=80000
-FIT_FULL=160000
+# under them it warns. 80K is an estimate, 160K was hit in practice (K = 1024 here and in every message).
+FIT_LEAN=81920
+FIT_FULL=163840
 
 # ---------- messages: one table, two languages ----------
 case "${CLAUDE_LOCAL_LANG:-${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}}" in zh*) ZH=1 ;; *) ZH=0 ;; esac
@@ -94,6 +94,20 @@ fmt() {
       src_config) echo '設定檔' ;;
       src_macmini) echo '這台的 macmini-setup' ;;
       src_probe) echo '本機埠 %s' ;;
+      no_list) echo '模型伺服器 %s 有回應，但回的不是模型清單，不知道它現在有哪個模型，所以沒有啟動。跑 claude-local doctor，或用 CLAUDE_LOCAL_MODEL 指定模型。' ;;
+      keyfile_missing) echo '找不到金鑰檔 %s。改設定檔裡的 api_key_file，或改 CLAUDE_LOCAL_API_KEY_FILE。' ;;
+      key_not_sent) echo '設定檔裡的金鑰是給 %s 的，這次的伺服器是 %s，所以沒有送出那把金鑰。這個伺服器要金鑰的話，給 CLAUDE_LOCAL_API_KEY 或 CLAUDE_LOCAL_API_KEY_FILE。' ;;
+      api_key_unset) echo '環境裡有 ANTHROPIC_API_KEY：它不會被送到本機的伺服器，這次執行把它拿掉了。' ;;
+      sys_web_ar_hint) echo '要上網查，可以用 Bash 跑 agent-reach web search "關鍵字"（回 JSON），讀網頁用 agent-reach web read <網址>。' ;;
+      d_list_bad) echo '伺服器有回應，但 /v1/models 回的不是模型清單，也沒有指定模型 → claude-local setup --model <名字>' ;;
+      d_list_unknown) echo '/v1/models 回的不是模型清單：無法確認「%s」在不在，也讀不到上下文大小' ;;
+      s_need_value) echo '%s 後面要接一個值。' ;;
+      s_keyref) echo '金鑰沒有抄進設定檔，設定檔只記它在哪裡：%s' ;;
+      un_bad_flag) echo 'uninstall 不認得 %s。用法：claude-local uninstall [--purge]' ;;
+      un_not_mine) echo '這一份（%s）不在安裝紀錄裡，所以沒有移除任何東西。紀錄裡有：%s' ;;
+      un_restored_file) echo '把原本在這裡的程式放回去了：%s' ;;
+      un_restored_dangling) echo '把原本的連結接回去了：%s → %s，但它指到的東西現在不存在。' ;;
+      un_not_restored) echo '原本的程式沒有放回去：備份 %s 已經不在了。' ;;
       *) echo "$1" ;;
     esac
   else
@@ -153,6 +167,20 @@ fmt() {
       src_config) echo 'config file' ;;
       src_macmini) echo 'macmini-setup on this machine' ;;
       src_probe) echo 'local port %s' ;;
+      no_list) echo 'The server at %s answered, but not with a model list, so there is no telling what it serves and Claude Code was not started. Run claude-local doctor, or name the model with CLAUDE_LOCAL_MODEL.' ;;
+      keyfile_missing) echo 'The key file %s does not exist. Fix api_key_file in the config, or CLAUDE_LOCAL_API_KEY_FILE.' ;;
+      key_not_sent) echo 'The key in the config file is for %s and this run talks to %s, so that key was not sent. If this server needs a key, give CLAUDE_LOCAL_API_KEY or CLAUDE_LOCAL_API_KEY_FILE.' ;;
+      api_key_unset) echo 'ANTHROPIC_API_KEY is set in the environment: it is not sent to the local server and was removed for this run.' ;;
+      sys_web_ar_hint) echo 'To look something up you can run agent-reach web search "<query>" through Bash (it prints JSON) and read a page with agent-reach web read <url>.' ;;
+      d_list_bad) echo 'the server answers, but /v1/models is not a model list and no model is configured -> claude-local setup --model <id>' ;;
+      d_list_unknown) echo '/v1/models is not a model list: cannot confirm that "%s" is there, and the context size is unknown' ;;
+      s_need_value) echo '%s needs a value.' ;;
+      s_keyref) echo 'the key was not copied; the config points at where it is: %s' ;;
+      un_bad_flag) echo 'uninstall does not know %s. Usage: claude-local uninstall [--purge]' ;;
+      un_not_mine) echo 'This copy (%s) is not in the install record, so nothing was removed. Recorded installs: %s' ;;
+      un_restored_file) echo 'Put back the program that was here before: %s' ;;
+      un_restored_dangling) echo 'Put the previous link back: %s -> %s, but what it points at does not exist now.' ;;
+      un_not_restored) echo 'The previous program was not put back: its backup %s is gone.' ;;
       *) echo "$1" ;;
     esac
   fi
@@ -162,54 +190,149 @@ msg() { local k="$1"; shift; printf "$(fmt "$k")\n" "$@"; }
 say() { printf 'claude-local: %s\n' "$(msg "$@")" >&2; }
 
 # ---------- small helpers (curl, awk, sed, grep only: nothing a fresh Mac lacks) ----------
+TMPD=""
+cleanup() { [ -z "$TMPD" ] || rm -rf "$TMPD"; }
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
+tmpd() { [ -n "$TMPD" ] || TMPD="$(mktemp -d "${TMPDIR:-/tmp}/claude-local.XXXXXX")"; }
+
 # http <url> [curl args…]  → body in HTTP_BODY, status in HTTP_CODE; never fails the script.
 # (Variables, not stdout: a $(…) would run it in a subshell and lose the status.)
+# The key goes to curl in a private file, not on its command line, where `ps` would show it.
 HTTP_CODE=000; HTTP_BODY=""
 http() {
-  local url="$1" out; shift
-  out="$(mktemp)"
+  local url="$1" k; shift
+  tmpd
   local auth=()
-  if [ -n "${KEY:-}" ]; then auth=(-H "Authorization: Bearer $KEY" -H "x-api-key: $KEY"); fi
-  HTTP_CODE="$(curl -s -o "$out" -w '%{http_code}' ${auth[@]+"${auth[@]}"} "$@" "$url" 2>/dev/null || true)"
+  if [ -n "${KEY:-}" ]; then
+    k="$(printf '%s' "$KEY" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')"
+    ( umask 077; printf 'header = "Authorization: Bearer %s"\nheader = "x-api-key: %s"\n' "$k" "$k" > "$TMPD/curl.conf" )
+    auth=(-K "$TMPD/curl.conf")
+  fi
+  HTTP_CODE="$(curl -s -o "$TMPD/body" -w '%{http_code}' ${auth[@]+"${auth[@]}"} "$@" "$url" 2>/dev/null || true)"
   [ -n "$HTTP_CODE" ] || HTTP_CODE=000
-  HTTP_BODY="$(cat "$out" 2>/dev/null || true)"; rm -f "$out"
+  HTTP_BODY="$(cat "$TMPD/body" 2>/dev/null || true)"
+  rm -f "$TMPD/body" "$TMPD/curl.conf"
 }
-# JSON, the parts needed here: the list of ids, the object of one id, one field of it.
-model_ids() { tr -d '\n\r' | awk '{ n = split($0, a, /"id"[ \t]*:[ \t]*"/); for (i = 2; i <= n; i++) { q = index(a[i], "\""); if (q > 1) print substr(a[i], 1, q - 1) } }'; }
-model_chunk() { tr -d '\n\r' | awk -v id="$1" '{ n = split($0, a, /"id"[ \t]*:[ \t]*"/); for (i = 2; i <= n; i++) { q = index(a[i], "\""); if (substr(a[i], 1, q - 1) == id) { print a[i]; exit } } }'; }
-num_field() { sed -n 's/.*"'"$1"'"[ 	]*:[ 	]*\([0-9][0-9]*\).*/\1/p' | head -1; }
-str_field() { sed -n 's/.*"'"$1"'"[ 	]*:[ 	]*"\([^"]*\)".*/\1/p' | head -1; }
+# flatten <models|all>: JSON on stdin → one line per scalar value: index<TAB>path<TAB>value.
+# "models" walks the objects of the model list (the "data" array, or a top-level array):
+# index is the object's position, path is relative to it (id, status.context_tokens).
+# Values inside nested arrays are skipped, so an "id" in there is never taken for a model.
+# "all" walks the whole document with index 0.
+flatten() {
+  tr -d '\n\r' | LC_ALL=C awk -v mode="$1" '
+    function emit(v,   p, d) {
+      if (base == 0 || depth < base) return
+      p = ""
+      for (d = base; d <= depth; d++) { if (type[d] != "o") return; p = p (d > base ? "." : "") key[d] }
+      gsub(/\t/, " ", v); print (base > 1 ? idx[base - 1] : 0) "\t" p "\t" v
+    }
+    function setbase() {
+      if (mode == "all") base = 1
+      else if (depth >= 1 && type[1] == "a") base = 2
+      else if (depth >= 2 && type[1] == "o" && key[1] == "data" && type[2] == "a") base = 3
+      else base = 0
+    }
+    { s = s $0 }
+    END {
+      n = length(s); i = 1; depth = 0; base = 0
+      while (i <= n) {
+        c = substr(s, i, 1)
+        if (c == "\"") {
+          j = i + 1; str = ""
+          while (j <= n) {
+            d = substr(s, j, 1)
+            if (d == "\\") { e = substr(s, j + 1, 1); str = str ((e == "\"" || e == "\\" || e == "/") ? e : "\\" e); j += 2; continue }
+            if (d == "\"") break
+            str = str d; j++
+          }
+          i = j + 1
+          if (depth > 0 && type[depth] == "o" && want[depth]) { key[depth] = str; want[depth] = 0 } else emit(str)
+          continue
+        }
+        if (c == "{" || c == "[") { depth++; type[depth] = (c == "{" ? "o" : "a"); want[depth] = (c == "{"); key[depth] = ""; idx[depth] = 0; setbase(); i++; continue }
+        if (c == "}" || c == "]") { if (depth > 0) depth--; setbase(); i++; continue }
+        if (c == ",") { if (depth > 0 && type[depth] == "o") want[depth] = 1; else idx[depth]++; i++; continue }
+        if (c == ":" || c == " " || c == "\t") { i++; continue }
+        j = i; while (j <= n && index(",}] \t", substr(s, j, 1)) == 0) j++
+        emit(substr(s, i, j - i)); i = j
+      }
+    }'
+}
+flat_ids() { printf '%s\n' "$1" | awk -F'\t' '$2 == "id" { print $3 }'; }
+flat_idx() { printf '%s\n' "$1" | awk -F'\t' -v id="$2" '$2 == "id" && $3 == id { print $1; exit }'; }
+flat_get() { printf '%s\n' "$1" | awk -F'\t' -v i="$2" -v p="$3" '$1 == i && $2 == p { print $3; exit }'; }
+jesc() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'; }
 conf_get() { [ -f "$2" ] || return 0; sed -n 's/^[ 	]*\(export[ 	][ 	]*\)\{0,1\}'"$1"'[ 	]*=[ 	]*//p' "$2" | tail -1 | sed -e 's/[ 	]*$//' -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'\$/\1/"; }
-norm_url() { local u="${1%/}"; u="${u%/v1}"; printf '%s' "${u%/}"; }
+norm_url() {
+  local u="${1%/}"; u="${u%/v1}"; u="${u%/}"
+  [ -n "$u" ] || return 0
+  case "$u" in *://*) ;; *) u="http://$u" ;; esac
+  printf '%s' "$u"
+}
 now() { date +%s; }
 
 # ---------- which server, which model ----------
 BASE=""; KEY=""; MODEL=""; SOURCE=""; SOURCE_ARG=""
+KEY_FILE=""; KEY_VAR=""        # where the key was read from, when it came from a file
+KEY_DROPPED=""                 # the address a config key was for, when it was not used
+TITLE_SET=""                   # a name for the model chosen by the user: wins over what the server reports
+KEYFILE_MISSING=""
+# key_from_file <file> [variable]: the first line of the file, or NAME=value inside it.
+key_from_file() {
+  [ -f "$1" ] || { KEYFILE_MISSING="$1"; return 1; }
+  if [ -n "${2:-}" ]; then KEY="$(conf_get "$2" "$1")"; else KEY="$(head -1 "$1" | tr -d '\r\n')"; fi
+  KEY_FILE="$1"; KEY_VAR="${2:-}"
+}
+# resolve: 0 = found, 1 = nothing to talk to, 4 = a key file that does not exist.
+# A key is only sent to the address it was given for: a key from the config file is
+# dropped when the environment points somewhere else.
 resolve() {
-  local f
-  BASE="${CLAUDE_LOCAL_BASE_URL:-}"; MODEL="${CLAUDE_LOCAL_MODEL:-}"; KEY="${CLAUDE_LOCAL_API_KEY:-}"
-  f="${CLAUDE_LOCAL_API_KEY_FILE:-}"
-  [ -n "$BASE" ] && SOURCE=src_env
+  local env_url cfg_url="" cfg_model="" cfg_key="" cfg_keyfile="" cfg_keyvar=""
+  BASE=""; KEY=""; SOURCE=""; SOURCE_ARG=""; KEY_FILE=""; KEY_VAR=""; KEY_DROPPED=""; KEYFILE_MISSING=""
+  MODEL="${CLAUDE_LOCAL_MODEL:-}"
+  TITLE_SET="${CLAUDE_LOCAL_TITLE:-}"
+  env_url="$(norm_url "${CLAUDE_LOCAL_BASE_URL:-}")"
   if [ -f "$CONFIG" ]; then
-    [ -n "$BASE" ] || { BASE="$(conf_get base_url "$CONFIG")"; [ -n "$BASE" ] && SOURCE=src_config; }
-    [ -n "$MODEL" ] || MODEL="$(conf_get model "$CONFIG")"
-    [ -n "$KEY" ] || KEY="$(conf_get api_key "$CONFIG")"
-    [ -n "$f" ] || f="$(conf_get api_key_file "$CONFIG")"
+    cfg_url="$(norm_url "$(conf_get base_url "$CONFIG")")"; cfg_model="$(conf_get model "$CONFIG")"
+    [ -n "$TITLE_SET" ] || TITLE_SET="$(conf_get title "$CONFIG")"
+    cfg_key="$(conf_get api_key "$CONFIG")"; cfg_keyfile="$(conf_get api_key_file "$CONFIG")"; cfg_keyvar="$(conf_get api_key_var "$CONFIG")"
   fi
-  if [ -z "$KEY" ] && [ -n "$f" ] && [ -f "$f" ]; then KEY="$(head -1 "$f" | tr -d '\r\n')"; fi
+  if [ -n "$env_url" ]; then BASE="$env_url"; SOURCE=src_env
+  elif [ -n "$cfg_url" ]; then BASE="$cfg_url"; SOURCE=src_config; fi
+  [ -n "$MODEL" ] || MODEL="$cfg_model"
+  if [ -n "${CLAUDE_LOCAL_API_KEY:-}" ]; then
+    KEY="$CLAUDE_LOCAL_API_KEY"
+  elif [ -n "${CLAUDE_LOCAL_API_KEY_FILE:-}" ]; then
+    key_from_file "$CLAUDE_LOCAL_API_KEY_FILE" || return 4
+  elif [ -n "$cfg_key$cfg_keyfile" ]; then
+    if [ -n "$cfg_url" ] && [ -n "$BASE" ] && [ "$BASE" != "$cfg_url" ]; then
+      KEY_DROPPED="$cfg_url"
+    elif [ -n "$cfg_key" ]; then
+      KEY="$cfg_key"
+    else
+      key_from_file "$cfg_keyfile" "$cfg_keyvar" || return 4
+    fi
+  fi
   # a known local setup (optional adapter): macmini-setup keeps its gateway address and key here
   local mm="${XDG_CONFIG_HOME:-$HOME/.config}/macmini-setup/llm.env"
   if [ -z "$BASE" ] && [ -f "$mm" ]; then
-    BASE="$(conf_get LLM_BASE_URL "$mm")"
-    if [ -n "$BASE" ]; then SOURCE=src_macmini; [ -n "$KEY" ] || KEY="$(conf_get LLM_API_KEY "$mm")"; [ -n "$MODEL" ] || MODEL=main; fi
+    BASE="$(norm_url "$(conf_get LLM_BASE_URL "$mm")")"
+    if [ -n "$BASE" ]; then
+      SOURCE=src_macmini
+      if [ -z "$KEY" ]; then key_from_file "$mm" LLM_API_KEY || true; fi
+      [ -n "$MODEL" ] || MODEL=main
+    fi
   fi
   # the usual local ports: the first one that lists models
   if [ -z "$BASE" ]; then
     local p ids
     for p in $PROBE_PORTS; do
       http "http://127.0.0.1:$p/v1/models" -m 2
-      ids="$(printf "%s" "$HTTP_BODY" | model_ids || true)"
-      if [ "$HTTP_CODE" = 200 ] && [ -n "$ids" ]; then
+      [ "$HTTP_CODE" = 200 ] || continue
+      ids="$(flat_ids "$(printf '%s' "$HTTP_BODY" | flatten models)")"
+      if [ -n "$ids" ]; then
         BASE="http://127.0.0.1:$p"; SOURCE=src_probe; SOURCE_ARG="$p"
         [ -n "$MODEL" ] || MODEL="$(printf '%s\n' "$ids" | head -1)"
         break
@@ -217,66 +340,119 @@ resolve() {
     done
   fi
   [ -n "$BASE" ] || return 1
-  BASE="$(norm_url "$BASE")"
   return 0
 }
-# After resolve: ask the server what it has. Sets UP, SERVED, IDS, TITLE, CTX (empty = unknown).
-UP=0; SERVED=1; IDS=""; TITLE=""; CTX=""
+# After resolve: ask the server what it has.
+#   UP      the server answered /v1/models
+#   LISTED  the answer was a model list (0: cannot tell what is served)
+#   SERVED  the model is in the list
+#   CTX     its context size, empty when unknown: a wrong number is worse than none
+UP=0; LISTED=1; SERVED=1; IDS=""; TITLE=""; CTX=""
 discover() {
-  local body chunk k v
-  http "$BASE/v1/models" -m 5; body="$HTTP_BODY"
-  [ "$HTTP_CODE" = 200 ] || { UP=0; return 0; }
+  local flat i k v
+  UP=0; LISTED=1; SERVED=1; IDS=""; CTX=""; TITLE="${TITLE_SET:-$MODEL}"
+  http "$BASE/v1/models" -m 5
+  [ "$HTTP_CODE" = 200 ] || return 0
   UP=1
-  IDS="$(printf '%s' "$body" | model_ids | tr '\n' ' ' | sed 's/ *$//')"
+  flat="$(printf '%s' "$HTTP_BODY" | flatten models)"
+  IDS="$(flat_ids "$flat" | tr '\n' ' ' | sed 's/ *$//')"
+  if [ -z "$IDS" ]; then LISTED=0; return 0; fi
   [ -n "$MODEL" ] || MODEL="${IDS%% *}"
-  chunk="$(printf '%s' "$body" | model_chunk "$MODEL")"
-  if [ -n "$IDS" ] && [ -z "$chunk" ]; then SERVED=0; fi
-  TITLE="$MODEL"
-  for k in serves_title display_name; do v="$(printf '%s' "$chunk" | str_field "$k")"; [ -z "$v" ] || { TITLE="$v"; break; }; done
-  # the running limit first, then the declared ones
-  for k in context_tokens loaded_context_length context_length max_model_len context_window max_context_length n_ctx; do
-    v="$(printf '%s' "$chunk" | num_field "$k")"; [ -z "$v" ] || { CTX="$v"; break; }
+  TITLE="${TITLE_SET:-$MODEL}"
+  i="$(flat_idx "$flat" "$MODEL")"
+  if [ -z "$i" ]; then SERVED=0; return 0; fi
+  [ -n "$TITLE_SET" ] || for k in status.serves_title display_name; do v="$(flat_get "$flat" "$i" "$k")"; [ -z "$v" ] || { TITLE="$v"; break; }; done
+  for k in status.context_tokens context_length max_model_len; do
+    v="$(flat_get "$flat" "$i" "$k")"
+    case "$v" in ''|0|*[!0-9]*) ;; *) CTX="$v"; break ;; esac
   done
-  if [ -z "$CTX" ]; then   # llama.cpp reports the running context in /props
+  # llama.cpp reports the running context in /props; only trusted when it serves one model
+  if [ -z "$CTX" ] && [ "$IDS" = "${IDS%% *}" ]; then
     http "$BASE/props" -m 3
-    v="$(printf "%s" "$HTTP_BODY" | tr -d '\n\r' | num_field n_ctx)"
-    if [ "$HTTP_CODE" = 200 ] && [ -n "$v" ]; then CTX="$v"; fi
+    if [ "$HTTP_CODE" = 200 ]; then
+      v="$(printf '%s' "$HTTP_BODY" | flatten all | awk -F'\t' '$2 == "default_generation_settings.n_ctx" { print $3; exit }')"
+      case "$v" in ''|0|*[!0-9]*) ;; *) CTX="$v" ;; esac
+    fi
   fi
-  case "$CTX" in ''|0|*[!0-9]*) CTX="" ;; esac
   return 0
+}
+
+# ---------- help ----------
+cmd_help() {
+  if [ "$ZH" = 1 ]; then cat <<EOF
+claude-local ${VERSION}：讓 Claude Code 接你自己機器上的模型伺服器（非官方）
+
+  claude-local [claude 的參數…]      啟動 Claude Code，接本機的模型
+  claude-local -p "問題" </dev/null   一次問完；不在終端機裡跑時要加 </dev/null
+  claude-local doctor                 逐項檢查，告訴你下一步
+  claude-local setup [--base-url 位址] [--model 名字] [--key 金鑰 | --key-file 檔案 | --no-key] [--title 模型的稱呼]
+  claude-local update | uninstall [--purge] | --version | --help
+
+環境變數：CLAUDE_LOCAL_BASE_URL、CLAUDE_LOCAL_API_KEY、CLAUDE_LOCAL_API_KEY_FILE、CLAUDE_LOCAL_MODEL、CLAUDE_LOCAL_TITLE、
+          CLAUDE_LOCAL_MCP=1（載連接器與外掛工具）、CLAUDE_LOCAL_LANG=zh|en
+設定檔：$CONFIG
+
+其他參數與子指令（mcp、plugin…）原樣交給 claude。Claude Code 自己的說明：claude --help；
+它自己的 doctor 與 update：直接跑 claude doctor、claude update。
+EOF
+  else cat <<EOF
+claude-local $VERSION: run Claude Code against a model server on your own machine (unofficial)
+
+  claude-local [claude options…]      start Claude Code on the local model
+  claude-local -p "question" </dev/null   one shot; outside a terminal add </dev/null
+  claude-local doctor                 check everything and say what to do next
+  claude-local setup [--base-url URL] [--model ID] [--key KEY | --key-file FILE | --no-key] [--title NAME]
+  claude-local update | uninstall [--purge] | --version | --help
+
+Environment: CLAUDE_LOCAL_BASE_URL, CLAUDE_LOCAL_API_KEY, CLAUDE_LOCAL_API_KEY_FILE, CLAUDE_LOCAL_MODEL, CLAUDE_LOCAL_TITLE,
+             CLAUDE_LOCAL_MCP=1 (load connectors and plugin tools), CLAUDE_LOCAL_LANG=zh|en
+Config file: $CONFIG
+
+Everything else, including subcommands such as mcp and plugin, goes to claude unchanged.
+Claude Code's own help: claude --help; its own doctor and update: claude doctor, claude update.
+EOF
+  fi
 }
 
 # ---------- doctor ----------
 cmd_doctor() {
-  local bad=0 t out
+  local bad=0 t out m rc=0
   ok() { printf '[ok] %s\n' "$(msg "$@")"; }
   no() { printf '[!!] %s\n' "$(msg "$@")"; bad=$((bad + 1)); }
   warn() { printf '[--] %s\n' "$(msg "$@")"; }
   msg d_title "$VERSION"
   if command -v claude >/dev/null 2>&1; then ok d_claude_ok "$(claude --version 2>/dev/null | head -1)"; else no d_claude_bad; fi
-  if ! resolve; then
+  resolve || rc=$?
+  if [ "$rc" = 4 ]; then
+    no keyfile_missing "$KEYFILE_MISSING"
+  elif [ "$rc" != 0 ]; then
     no d_conf_bad "$PROBE_PORTS"
   else
     discover
     ok d_conf "$(msg "$SOURCE" "$SOURCE_ARG")" "$BASE" "${MODEL:-?}"
+    [ -z "$KEY_DROPPED" ] || warn key_not_sent "$KEY_DROPPED" "$BASE"
     if [ "$UP" != 1 ]; then
       no d_up_bad "$BASE"
+    elif [ "$LISTED" != 1 ] && [ -z "$MODEL" ]; then
+      ok d_up "$BASE"; no d_list_bad
     elif [ "$SERVED" != 1 ]; then
       ok d_up "$BASE"; no d_served_bad "$MODEL" "$IDS"
     else
       ok d_up "$BASE"
+      [ "$LISTED" = 1 ] || warn d_list_unknown "$MODEL"
+      m="$(jesc "$MODEL")"
       t="$(now)"
       http "$BASE/v1/messages" -m 180 -H 'content-type: application/json' -H 'anthropic-version: 2023-06-01' \
-        -d '{"model":"'"$MODEL"'","max_tokens":64,"messages":[{"role":"user","content":"Reply with the single word: pong"}]}'; out="$HTTP_BODY"
+        -d '{"model":"'"$m"'","max_tokens":64,"messages":[{"role":"user","content":"Reply with the single word: pong"}]}'; out="$HTTP_BODY"
       if [ "$HTTP_CODE" = 200 ] && printf '%s' "$out" | grep -q '"content"'; then ok d_msg "$(($(now) - t))"; else no d_msg_bad "$HTTP_CODE"; fi
       t="$(now)"
       http "$BASE/v1/messages" -m 180 -H 'content-type: application/json' -H 'anthropic-version: 2023-06-01' \
-        -d '{"model":"'"$MODEL"'","max_tokens":512,"tools":[{"name":"get_time","description":"Returns the current time.","input_schema":{"type":"object","properties":{},"required":[]}}],"messages":[{"role":"user","content":"What time is it? Use the get_time tool."}]}'; out="$HTTP_BODY"
+        -d '{"model":"'"$m"'","max_tokens":512,"tools":[{"name":"get_time","description":"Returns the current time.","input_schema":{"type":"object","properties":{},"required":[]}}],"messages":[{"role":"user","content":"What time is it? Use the get_time tool."}]}'; out="$HTTP_BODY"
       if [ "$HTTP_CODE" = 200 ] && printf '%s' "$out" | grep -q '"tool_use"'; then ok d_tool "$(($(now) - t))"; else no d_tool_bad "$HTTP_CODE"; fi
       if [ -n "$CTX" ]; then
         ok d_ctx "$((CTX / 1024))"
-        if [ "$CTX" -ge "$FIT_LEAN" ]; then ok d_fit; else no d_fit_bad "$((CTX / 1024))" "$((FIT_LEAN / 1000))"; fi
-      else
+        if [ "$CTX" -ge "$FIT_LEAN" ]; then ok d_fit; else no d_fit_bad "$((CTX / 1024))" "$((FIT_LEAN / 1024))"; fi
+      elif [ "$LISTED" = 1 ]; then
         warn d_ctx_unknown
       fi
     fi
@@ -288,96 +464,146 @@ cmd_doctor() {
 
 # ---------- setup ----------
 cmd_setup() {
-  local url="" model="" key="" keyfile="" nokey=0 given=0 a
+  local url="" model="" key="" keyfile="" keyvar="" title="" nokey=0 given=0 a rc=0
   while [ $# -gt 0 ]; do
     case "$1" in
-      --base-url) url="${2:-}"; given=1; shift ;;
-      --model) model="${2:-}"; given=1; shift ;;
-      --key) key="${2:-}"; given=1; shift ;;
-      --key-file) keyfile="${2:-}"; given=1; shift ;;
+      --base-url|--model|--key|--key-file|--title)
+        if [ $# -lt 2 ] || [ -z "$2" ]; then say s_need_value "$1"; return 2; fi
+        case "$1" in --base-url) url="$2" ;; --model) model="$2" ;; --key) key="$2" ;; --key-file) keyfile="$2" ;; --title) title="$2" ;; esac
+        given=1; shift ;;
       --no-key) nokey=1; given=1 ;;
       *) say s_need; return 2 ;;
     esac
     shift
   done
   # what is there now (ignoring an existing config, so detection shows the machine, not the file)
-  local d_url="" d_model="" d_key=""
-  if CONFIG=/nonexistent resolve; then
+  local d_url="" d_model="" d_key="" d_keyfile="" d_keyvar=""
+  CONFIG=/nonexistent resolve || rc=$?
+  if [ "$rc" = 0 ]; then
     discover
     msg s_detected "$BASE" "${MODEL:-?}" "$(msg "$SOURCE" "$SOURCE_ARG")"
-    d_url="$BASE"; d_model="$MODEL"; d_key="$KEY"
+    d_url="$BASE"; d_model="$MODEL"; d_key="$KEY"; d_keyfile="$KEY_FILE"; d_keyvar="$KEY_VAR"
   else
     msg s_nothing
   fi
   if [ "$given" = 0 ] && [ -t 0 ]; then
     printf '%s [%s]: ' "$(msg s_ask_url)" "$d_url"; read -r a || a=""; url="${a:-$d_url}"
     printf '%s [%s]: ' "$(msg s_ask_model)" "$d_model"; read -r a || a=""; model="${a:-$d_model}"
-    printf '%s: ' "$(msg s_ask_key)"; read -r a || a=""; key="${a:-$d_key}"
-  else
-    [ -n "$url" ] || url="$d_url"
-    [ -n "$model" ] || model="$d_model"
-    if [ -z "$key" ] && [ -z "$keyfile" ] && [ "$nokey" = 0 ] && [ "$(norm_url "$url")" = "$d_url" ]; then key="$d_key"; fi
+    printf '%s: ' "$(msg s_ask_key)"; read -r a || a=""; key="$a"
   fi
-  [ "$nokey" = 0 ] || { key=""; keyfile=""; }
+  [ -n "$url" ] || url="$d_url"
+  [ -n "$model" ] || model="$d_model"
+  url="$(norm_url "$url")"
+  # No key given and the server is the detected one: keep using the detected key, by
+  # pointing at the file it lives in when there is one instead of copying the secret.
+  if [ -z "$key" ] && [ -z "$keyfile" ] && [ "$nokey" = 0 ] && [ -n "$url" ] && [ "$url" = "$d_url" ]; then
+    if [ -n "$d_keyfile" ]; then keyfile="$d_keyfile"; keyvar="$d_keyvar"; else key="$d_key"; fi
+  fi
+  if [ "$nokey" = 1 ]; then key=""; keyfile=""; keyvar=""; fi
   if [ -z "$url" ] || [ -z "$model" ]; then say s_need; return 2; fi
   mkdir -p "$CONFIG_DIR"
   if [ -f "$CONFIG" ]; then cp "$CONFIG" "$CONFIG.bak"; msg s_backup "$CONFIG.bak"; fi
   ( umask 077
     { printf '# claude-local config. Written by: claude-local setup\n'
-      printf 'base_url=%s\n' "$(norm_url "$url")"
+      printf 'base_url=%s\n' "$url"
       printf 'model=%s\n' "$model"
       [ -z "$key" ] || printf 'api_key=%s\n' "$key"
       [ -z "$keyfile" ] || printf 'api_key_file=%s\n' "$keyfile"
+      [ -z "$keyvar" ] || printf 'api_key_var=%s\n' "$keyvar"
+      [ -z "$title" ] || printf 'title=%s\n' "$title"
     } > "$CONFIG" )
   chmod 600 "$CONFIG"
+  [ -z "$keyfile" ] || msg s_keyref "$keyfile"
   msg s_wrote "$CONFIG"
 }
 
 # ---------- update / uninstall ----------
 self_path() { local p="$0"; case "$p" in */*) ;; *) p="$(command -v "$p" || echo "$p")" ;; esac; printf '%s' "$p"; }
+self_abs() { local p; p="$(self_path)"; printf '%s/%s' "$(cd "$(dirname "$p")" && pwd -P)" "$(basename "$p")"; }
 cmd_update() {
-  local tmp new me; tmp="$(mktemp)"; me="$(self_path)"
-  if ! curl -fsSL -m 60 -o "$tmp" "$RAW/claude-local" 2>/dev/null || ! head -1 "$tmp" | grep -q '^#!.*bash' || ! bash -n "$tmp" 2>/dev/null; then
-    rm -f "$tmp"; say u_fail "$RAW/claude-local"; return 1
+  local new me; me="$(self_path)"; tmpd
+  if ! curl -fsSL -m 60 -o "$TMPD/new" "$RAW/claude-local" 2>/dev/null || ! head -1 "$TMPD/new" | grep -q '^#!.*bash' || ! bash -n "$TMPD/new" 2>/dev/null; then
+    say u_fail "$RAW/claude-local"; return 1
   fi
-  new="$(sed -n 's/^VERSION="\(.*\)"$/\1/p' "$tmp" | head -1)"
-  if [ "$new" = "$VERSION" ] && cmp -s "$tmp" "$me"; then rm -f "$tmp"; msg u_same "$VERSION"; return 0; fi
-  chmod 755 "$tmp"; mv "$tmp" "$me"
+  if cmp -s "$TMPD/new" "$me"; then msg u_same "$VERSION"; return 0; fi
+  new="$(sed -n 's/^VERSION="\(.*\)"$/\1/p' "$TMPD/new" | head -1)"
+  chmod 755 "$TMPD/new"; mv "$TMPD/new" "$me"
   msg u_done "$VERSION" "${new:-?}"
 }
+# The install record has one line per installed copy: path<TAB>kind<TAB>what was there before
+# (kind: none, link = a link with that target, file = another program, moved to that path).
+# Uninstall removes the copy that is running and puts back what it replaced.
 cmd_uninstall() {
-  local purge=0 bin replaced
-  [ "${1:-}" != --purge ] || purge=1
+  local purge=0 me line kind rest a
+  for a in "$@"; do
+    case "$a" in --purge) purge=1 ;; *) say un_bad_flag "$a"; return 2 ;; esac
+  done
   if [ ! -f "$MANIFEST" ]; then say un_none "$MANIFEST"; return 1; fi
-  bin="$(conf_get bin "$MANIFEST")"; replaced="$(conf_get replaced "$MANIFEST")"
-  if [ -n "$bin" ] && { [ -f "$bin" ] || [ -L "$bin" ]; }; then rm -f "$bin"; msg un_done "$bin"; fi
-  if [ -n "$replaced" ] && [ -e "$replaced" ] && [ -n "$bin" ]; then ln -s "$replaced" "$bin"; msg un_restored "$bin" "$replaced"; fi
-  rm -f "$MANIFEST"; rmdir "$STATE_DIR" 2>/dev/null || true
+  me="$(self_abs)"
+  line="$(awk -F'\t' -v b="$me" '$1 == b { print; exit }' "$MANIFEST")"
+  if [ -z "$line" ]; then say un_not_mine "$me" "$(awk -F'\t' '{ print $1 }' "$MANIFEST" | tr '\n' ' ')"; return 1; fi
+  kind="$(printf '%s\n' "$line" | awk -F'\t' '{ print $2 }')"; rest="$(printf '%s\n' "$line" | awk -F'\t' '{ print $3 }')"
+  rm -f "$me"; msg un_done "$me"
+  case "$kind" in
+    link)   # the same link text in the same place points where it did, whatever the current directory
+      ln -s "$rest" "$me"
+      if [ -e "$me" ]; then msg un_restored "$me" "$rest"; else msg un_restored_dangling "$me" "$rest"; fi ;;
+    file)
+      if [ -f "$rest" ]; then mv "$rest" "$me"; msg un_restored_file "$me"; else msg un_not_restored "$rest"; fi ;;
+  esac
+  tmpd
+  awk -F'\t' -v b="$me" '$1 != b' "$MANIFEST" > "$TMPD/manifest" || true
+  if [ -s "$TMPD/manifest" ]; then cat "$TMPD/manifest" > "$MANIFEST"; else rm -f "$MANIFEST"; rmdir "$STATE_DIR" 2>/dev/null || true; fi
   if [ "$purge" = 1 ]; then rm -f "$CONFIG" "$CONFIG.bak"; rmdir "$CONFIG_DIR" 2>/dev/null || true; msg un_purged "$CONFIG"; else msg un_kept "$CONFIG"; fi
 }
 
 case "${1:-}" in
-  --version) echo "claude-local $VERSION"; exit 0 ;;
+  -h|--help|help) cmd_help; exit 0 ;;
+  -v|--version) echo "claude-local $VERSION"; exit 0 ;;
   doctor) shift; cmd_doctor; exit $? ;;
   setup) shift; cmd_setup "$@"; exit $? ;;
   update) cmd_update; exit $? ;;
   uninstall) shift; cmd_uninstall "$@"; exit $? ;;
 esac
 
-# ---------- run Claude Code ----------
 command -v claude >/dev/null 2>&1 || { say no_claude; exit 127; }
-resolve || { say no_config "$PROBE_PORTS"; exit 2; }
+# Claude Code's own subcommands do not start a session: they go through untouched,
+# with no added flags and no local-model environment.
+case "${1:-}" in
+  accept-program|agents|attach|auth|auto-mode|gateway|import|install|logs|mcp|plugin|plugins|purge|respawn|rm|setup-token|stop|kill|ultrareview|upgrade)
+    exec claude "$@" ;;
+esac
+
+# ---------- run Claude Code ----------
+rc=0; resolve || rc=$?
+case "$rc" in
+  0) ;;
+  4) say keyfile_missing "$KEYFILE_MISSING"; exit 2 ;;
+  *) say no_config "$PROBE_PORTS"; exit 2 ;;
+esac
+[ -z "$KEY_DROPPED" ] || say key_not_sent "$KEY_DROPPED" "$BASE"
 discover
 [ "$UP" = 1 ] || { say down "$BASE"; exit 3; }
+if [ "$LISTED" != 1 ] && [ -z "$MODEL" ]; then say no_list "$BASE"; exit 3; fi
 [ "$SERVED" = 1 ] || { say not_served "$BASE" "$MODEL" "$IDS"; exit 3; }
 
-# What the user passed: never fight it.
-LEAN=1; USER_APPEND=0; USER_APPEND_FILE=0; USER_DENY=0
-[ "${CLAUDE_LOCAL_MCP:-}" != 1 ] || LEAN=0
+# The user's words: options before a "--", and whatever follows it (kept last, untouched).
+PRE=(); POST=(); DASH=0
 for a in "$@"; do
+  if [ "$DASH" = 1 ]; then POST+=("$a"); elif [ "$a" = -- ]; then DASH=1; else PRE+=("$a"); fi
+done
+# What the user passed: never fight it.
+LEAN=1; USER_APPEND=0; USER_APPEND_FILE=0; USER_DENY=0; DENY_HAS_SEARCH=0; in_deny=0
+[ "${CLAUDE_LOCAL_MCP:-}" != 1 ] || LEAN=0
+for a in ${PRE[@]+"${PRE[@]}"}; do
+  case "$a" in
+    --disallowedTools|--disallowed-tools) USER_DENY=1; in_deny=1; continue ;;
+    --disallowedTools=*|--disallowed-tools=*) USER_DENY=1; in_deny=1 ;;
+    -*) in_deny=0 ;;
+  esac
+  if [ "$in_deny" = 1 ]; then case "$a" in *WebSearch*) DENY_HAS_SEARCH=1 ;; esac; fi
   case "$a" in
     --mcp-config|--mcp-config=*|--strict-mcp-config) LEAN=0 ;;
-    --disallowedTools|--disallowedTools=*|--disallowed-tools|--disallowed-tools=*) USER_DENY=1 ;;
     --append-system-prompt|--append-system-prompt=*) USER_APPEND=1 ;;
     --append-system-prompt-file|--append-system-prompt-file=*) USER_APPEND_FILE=1 ;;
   esac
@@ -388,16 +614,17 @@ ARGS=(); NOTE=""
 if [ "$LEAN" = 1 ]; then ARGS=(--strict-mcp-config); NOTE="$(msg note_lean)"; fi
 # The built-in WebSearch runs on Anthropic's side; a local server rejects it and the
 # model wastes turns. WebFetch and curl through Bash work and stay.
-TAIL=()
+TAIL=(); SEARCH_OFF=1
 if [ "$USER_DENY" = 1 ]; then
-  say user_deny
+  if [ "$DENY_HAS_SEARCH" != 1 ]; then SEARCH_OFF=0; say user_deny; fi
 else
-  TAIL=(--disallowedTools WebSearch)   # last on the line: this option swallows the words after it
+  TAIL=(--disallowedTools WebSearch)   # after the user's options: this option swallows the words after it
 fi
+# What the model is told about searching matches what is really on or off.
 if command -v agent-reach >/dev/null 2>&1; then
-  WEB="$(msg sys_web_ar)"; [ "$USER_DENY" = 1 ] || NOTE="$NOTE$(msg note_search_ar)"
+  if [ "$SEARCH_OFF" = 1 ]; then WEB="$(msg sys_web_ar)"; NOTE="$NOTE$(msg note_search_ar)"; else WEB="$(msg sys_web_ar_hint)"; fi
 else
-  WEB="$(msg sys_web_none)"; [ "$USER_DENY" = 1 ] || NOTE="$NOTE$(msg note_search_none)"
+  if [ "$SEARCH_OFF" = 1 ]; then WEB="$(msg sys_web_none)"; NOTE="$NOTE$(msg note_search_none)"; else WEB=""; fi
 fi
 
 if [ -n "$CTX" ]; then
@@ -417,7 +644,7 @@ if [ "$USER_APPEND_FILE" = 1 ]; then
   say user_append_file
 elif [ "$USER_APPEND" = 1 ]; then
   NEW=(); nxt=0
-  for a in "$@"; do
+  for a in ${PRE[@]+"${PRE[@]}"}; do
     if [ "$nxt" = 1 ]; then NEW+=("$a"$'\n\n'"$SYS"); nxt=0
     else
       case "$a" in
@@ -427,13 +654,18 @@ elif [ "$USER_APPEND" = 1 ]; then
       esac
     fi
   done
-  set -- "${NEW[@]}"
+  PRE=("${NEW[@]}")
 else
   ARGS+=(--append-system-prompt "$SYS")
 fi
 
+# A real Anthropic key in the environment has no business at a local server.
+if [ -n "${ANTHROPIC_API_KEY:-}" ]; then say api_key_unset; unset ANTHROPIC_API_KEY; fi
 export ANTHROPIC_BASE_URL="$BASE"
 export ANTHROPIC_AUTH_TOKEN="${KEY:-local}"
 export ANTHROPIC_MODEL="$MODEL" ANTHROPIC_DEFAULT_OPUS_MODEL="$MODEL" ANTHROPIC_DEFAULT_SONNET_MODEL="$MODEL" ANTHROPIC_DEFAULT_HAIKU_MODEL="$MODEL"
 export CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
-exec claude --model "$MODEL" ${ARGS[@]+"${ARGS[@]}"} "$@" ${TAIL[@]+"${TAIL[@]}"}
+cleanup; trap - EXIT
+FINAL=(--model "$MODEL" ${ARGS[@]+"${ARGS[@]}"} ${PRE[@]+"${PRE[@]}"} ${TAIL[@]+"${TAIL[@]}"})
+if [ "$DASH" = 1 ]; then FINAL+=(-- ${POST[@]+"${POST[@]}"}); fi
+exec claude "${FINAL[@]}"
