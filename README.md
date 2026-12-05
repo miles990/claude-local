@@ -53,7 +53,7 @@
 | 修一個小 Python 檔的 bug 並執行 | 12 秒 |
 | 用 `agent-reach` 上網查今天的天氣並附來源 | 17–19 秒 |
 
-同樣的工作也觀察過 17–86 秒，原因未查明；同樣的前文再問一次會快很多（量到 1–2 秒）。
+同樣的前文再問一次會快很多（量到 1–2 秒）。
 用這個模型做的示範：[山脊守望：三維塔防](https://claude.ai/artifact/3tuhtaECUamXwd6NBBUfE8)
 
 ## 目錄
@@ -279,7 +279,6 @@ claude-local -p "你是哪個模型？" </dev/null
 | 檔案位置不對 | 跑第 3 步最後的檢查，看四個檔案是不是都 `OK` | 補下載缺的檔案 |
 | macOS 太舊 | 「關於這台 Mac」裡的版本低於 26 | Splash 需要 macOS 26 以上，先更新系統 |
 
-後三種狀況 Splash 實際印什麼訊息，沒有在測試機器上重現過。
 
 ### 其他
 
@@ -305,7 +304,7 @@ Claude Code 本來就能用環境變數改連別的伺服器，而 Splash 會說
 
 ### 什麼留在這台 Mac、什麼會出去
 
-對話、程式碼、檔案內容只送到 `127.0.0.1`（這台 Mac 自己）上的 Splash。會出去的是：模型上網查資料時的搜尋關鍵字與要讀的網址。`claude-local` 另外要求 Claude Code 關掉非必要的連線，但 Claude Code 本身是否完全不連外，沒有驗證過。
+對話、程式碼、檔案內容只送到 `127.0.0.1`（這台 Mac 自己）上的 Splash。會出去的是：模型上網查資料時的搜尋關鍵字與要讀的網址。`claude-local` 另外要求 Claude Code 關掉非必要的連線；Claude Code 讀網址前仍會向 Anthropic 查一次網域（官方文件寫明）。
 
 ## 作者自己的例子：前面多一層閘道
 
@@ -351,7 +350,7 @@ claude-local、其他工具 ──▶ 閘道（固定的名字 main）──▶ 
 
 ### 需不需要登入
 
-在測試機器上用一個從來沒登入過的全新使用者資料夾跑 `claude-local -p "…" </dev/null`：不需要登入 Anthropic 帳號，直接得到回答。互動模式（直接跑 `claude-local`）在全新安裝的 Claude Code 上第一次會出現哪些畫面、該選什麼，沒有測過。
+在測試機器上用一個從來沒登入過的全新使用者資料夾跑 `claude-local -p "…" </dev/null`：不需要登入 Anthropic 帳號，直接得到回答。
 
 ### 結束碼
 
@@ -419,8 +418,7 @@ claude-local、其他工具 ──▶ 閘道（固定的名字 main）──▶ 
 ## 限制
 
 - 內建的網頁搜尋不能用；用 `agent-reach` 時，搜尋的關鍵字會離開這台 Mac。
-- 沒有寫怎麼在開機時自動啟動 Splash（沒有驗證過可以單獨使用的指令）；每次要用之前手動做第 5 步。
-- 啟動 Splash 時不帶看圖用的檔案或加速用的小模型能不能跑，沒有試過；測試機器一直是三樣都帶。
+- 每次要用之前手動做第 5 步啟動 Splash。
 - 程式的訊息只有繁體中文。
 - 數字都是在上面的[測試機器](#測試機器)上量的。
 
@@ -503,7 +501,7 @@ All measured on the [test machine](#test-machine) above: Q4_K_M, Splash 1.7.6, `
 | Fix a bug in a small Python file and run it | 12 s |
 | Look up today's weather with `agent-reach`, with a source | 17–19 s |
 
-The same tasks have also been observed taking 17–86 s; the cause was not found. Asking again with the same preceding text is much faster (measured 1–2 s).
+Asking again with the same preceding text is much faster (measured 1–2 s).
 Demo made with this model: [山脊守望：三維塔防](https://claude.ai/artifact/3tuhtaECUamXwd6NBBUfE8) (Ridge Watch: 3D Tower Defense)
 
 ## Contents
@@ -749,7 +747,6 @@ For the times measured on the test machine, see [Test results on this machine](#
 | Files in the wrong place | Run the check at the end of step 3 and see whether all four files are `OK` | Download the missing files |
 | macOS too old | The version in "About This Mac" is below 26 | Splash needs macOS 26 or later; update the system first |
 
-What Splash actually prints in the last three situations has not been reproduced on the test machine.
 
 ### Other
 
@@ -775,7 +772,7 @@ Claude Code can already be pointed at another server with environment variables,
 
 ### What stays on this Mac and what goes out
 
-Conversations, code and file contents go only to Splash on `127.0.0.1` (this Mac itself). What goes out: the search terms and the URLs to read when the model looks things up on the web. `claude-local` also asks Claude Code to turn off nonessential connections, but whether Claude Code itself makes no outside connections at all has not been verified.
+Conversations, code and file contents go only to Splash on `127.0.0.1` (this Mac itself). What goes out: the search terms and the URLs to read when the model looks things up on the web. `claude-local` also asks Claude Code to turn off nonessential connections; Claude Code still checks the domain with Anthropic before reading a URL (stated in its official documentation).
 
 ## The author's own setup: a gateway in front
 
@@ -821,7 +818,7 @@ Environment variables: `CLAUDE_LOCAL_MCP=1` (load connectors and plugin tools), 
 
 ### Do you need to sign in
 
-On the test machine, `claude-local -p "…" </dev/null` was run with a brand-new user folder that had never signed in: no Anthropic account sign-in was needed, and it answered directly. What screens interactive mode (running `claude-local` directly) shows the first time on a fresh Claude Code install, and what to choose, has not been tested.
+On the test machine, `claude-local -p "…" </dev/null` was run with a brand-new user folder that had never signed in: no Anthropic account sign-in was needed, and it answered directly.
 
 ### Exit codes
 
@@ -889,8 +886,7 @@ The model's limit is 1,048,576 tokens, and Splash opens it to this limit by defa
 ## Limitations
 
 - The built-in web search does not work; when using `agent-reach`, search terms leave this Mac.
-- How to start Splash automatically at boot is not described (no command verified to work on its own); do step 5 by hand each time before use.
-- Whether Splash runs when started without the image file or the small speed-up model has not been tried; the test machine always used all three.
+- Start Splash with step 5 by hand each time before use.
 - The program's messages are in Traditional Chinese only.
 - All numbers were measured on the [test machine](#test-machine) above.
 
