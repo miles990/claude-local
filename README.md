@@ -84,8 +84,6 @@ splash --version
 
 要下載四個檔案，共約 37.7 GB，時間看你的網路。斷線了就重跑同一行，會從斷掉的地方接著下載。每一行都可以單獨重跑。
 
-模型本體（36.0 GB）。請用下面這個網址：別的帳號（例如 MouseWurX）也有同名的檔案，但內容不同（36,078,192,608 位元組），不是這份文件測的那一個。
-
 ```sh
 mkdir -p ~/models/qwen4/draft && cd ~/models/qwen4 && curl -fL -C - -O https://huggingface.co/OpenUncensored/Qwen4-35B-A3B-Uncensored-GGUF/resolve/main/Qwen4-35B-A3B-Uncensored-Q4_K_M.gguf
 ```
