@@ -6,22 +6,13 @@ permissions:
   contents: read
 jobs:
   test:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, ubuntu-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: macos-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - name: locales (Ubuntu)
-        if: runner.os == 'Linux'
-        run: sudo locale-gen en_US.UTF-8 zh_TW.UTF-8
       - name: shellcheck
         run: |
           command -v shellcheck >/dev/null || brew install shellcheck
           shellcheck claude-local install.sh test/run.sh
-      - name: tests (C, en_US.UTF-8, zh_TW.UTF-8)
-        env:
-          REQUIRE_LOCALES: "1"
+      - name: tests (C, zh_TW.UTF-8)
         run: bash test/run.sh

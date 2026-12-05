@@ -1,195 +1,36 @@
 #!/usr/bin/env bash
 # claude-local — run Claude Code against a model server on your own machine.
 #
-#   claude-local                       interactive, same as `claude`
-#   claude-local -p "fix calc.py" </dev/null
-#                                      one shot; outside a terminal add </dev/null,
-#                                      or Claude Code waits for standard input
-#   claude-local doctor                check everything, say what to do next
-#   claude-local setup                 write ~/.config/claude-local/config
-#   claude-local update | uninstall | --version | --help
-#   anything else is passed to `claude` unchanged
+# 給 Mac mini M6 32GB 上的 Splash 1.7.6 ＋ Qwen4-35B-A3B OpenUncensored 用（README 的那一組）。
 #
-# Settings, first match wins:
-#   1. environment: CLAUDE_LOCAL_BASE_URL, CLAUDE_LOCAL_API_KEY, CLAUDE_LOCAL_API_KEY_FILE, CLAUDE_LOCAL_MODEL
-#   2. ~/.config/claude-local/config   (base_url=, api_key=, api_key_file=, model=, title=)
-#   3. auto-detect: a macmini-setup install on this machine (its llm.env), then the usual local ports
-# Other switches: CLAUDE_LOCAL_MCP=1 (load connectors and plugin tools), CLAUDE_LOCAL_LANG=zh|en.
+#   claude-local                       互動，跟 claude 一樣
+#   claude-local -p "修好 calc.py" </dev/null
+#                                      一次問完；不在終端機裡跑時要加 </dev/null，不然 Claude Code 會等標準輸入
+#   claude-local doctor                逐項檢查，告訴你下一步
+#   claude-local setup --base-url 位址 --model 名字 [--key-file 檔案] [--title 稱呼]
+#   claude-local update | uninstall [--purge] | --version | --help
+#   其餘參數與 claude 的子指令（mcp、plugin…）原樣交給 claude
 #
-# Unofficial. Not affiliated with Anthropic; Anthropic does not support running
-# Claude Code against non-Claude models.
+# 連哪裡（前面的贏）：
+#   1. ~/.config/claude-local/config   （base_url=、model=、api_key_file=、title=；claude-local setup 寫的）
+#   2. 作者自己的機器：macmini-setup 的閘道（~/.config/macmini-setup/llm.env）
+# CLAUDE_LOCAL_MCP=1：載入連接器與外掛工具（預設不載）。
+#
+# 非官方工具，與 Anthropic 無關；Anthropic 不支援拿 Claude Code 去接非 Claude 的模型。
 set -euo pipefail
 
-VERSION="0.2.0"
+VERSION="0.3.0"
 RAW="${CLAUDE_LOCAL_RAW:-https://raw.githubusercontent.com/miles990/claude-local/main}"
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/claude-local"
 CONFIG="$CONFIG_DIR/config"
 STATE_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/claude-local"
 MANIFEST="$STATE_DIR/install"
-PROBE_PORTS="${CLAUDE_LOCAL_PROBE_PORTS:-8080 1234 11434}"   # llama.cpp, LM Studio, Ollama
-# Size of Claude Code's opening prompt, measured by the author (Claude Code 2.1.337):
-# about 23K tokens without connectors, about 115K with a large set of them. Add what
-# Claude Code keeps free for output and compaction and you get the windows below;
-# under them it warns. 80K is an estimate, 160K was hit in practice (K = 1024 here and in every message).
-FIT_LEAN=81920
-FIT_FULL=163840
 
-# ---------- messages: one table, two languages ----------
-case "${CLAUDE_LOCAL_LANG:-${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}}" in zh*) ZH=1 ;; *) ZH=0 ;; esac
-fmt() {
-  if [ "$ZH" = 1 ]; then
-    case "$1" in
-      no_claude) echo '找不到 Claude Code（claude 指令）。先安裝：curl -fsSL https://claude.ai/install.sh | bash' ;;
-      no_config) echo '不知道要連哪一個模型伺服器：沒有設定，常見的本機埠（%s）也都沒有回應。先啟動你的模型伺服器，或跑 claude-local setup。' ;;
-      down) echo '連不上模型伺服器 %s，所以沒有啟動。先確認它有在跑；細節看 claude-local doctor。' ;;
-      not_served) echo '模型伺服器 %s 有回應，但現在沒有「%s」這個模型，所以沒有啟動。它現在有的：%s' ;;
-      using) echo '這次用本機的 %s（上下文 %sK）%s' ;;
-      using_unknown) echo '這次用本機的 %s（讀不到它一次能看多少，沒有告訴 Claude Code 上限，它會自己當成 100 萬）%s' ;;
-      note_lean) echo '；沒載連接器與外掛工具（要載：CLAUDE_LOCAL_MCP=1）' ;;
-      note_search_ar) echo '；內建的網頁搜尋關掉了，改用 agent-reach' ;;
-      note_search_none) echo '；沒有網頁搜尋' ;;
-      small_ctx) echo '這顆模型的上下文只有 %sK，Claude Code 光開場提示就約 %sK，很快會滿（一直整理前文、做不完）。' ;;
-      user_deny) echo '你自己給了 --disallowedTools，所以沒有替你關掉內建的網頁搜尋（它在本地模型上會出錯）；要關就把 WebSearch 加進你的清單。' ;;
-      user_append_file) echo '你給了 --append-system-prompt-file，所以沒有加「這是本地模型」那一句；問它是誰，它可能說自己是 Claude。' ;;
-      sys_who) echo '重要更正：這一段對話的回答來自使用者自己機器上的本地模型「%s」，透過 Claude Code 這個工具在跑；你不是 Claude，也不是 Anthropic 的任何模型。有人問你是哪個模型、哪個 LLM、是誰做的，直接回答你是本地模型「%s」，不需要為了回答這個去執行指令或查檔案。' ;;
-      sys_web_ar) echo '這裡沒有內建的網頁搜尋。要上網查，用 Bash 跑 agent-reach web search "關鍵字"（回 JSON），讀網頁用 agent-reach web read <網址>；agent-reach channels 列出其他可以查的網站。' ;;
-      sys_web_none) echo '這裡沒有網頁搜尋；已經知道網址時可以用 WebFetch 或 curl 讀那一頁。' ;;
-      d_title) echo 'claude-local %s 檢查' ;;
-      d_claude_ok) echo 'Claude Code：%s' ;;
-      d_claude_bad) echo 'Claude Code 沒裝 → curl -fsSL https://claude.ai/install.sh | bash' ;;
-      d_conf) echo '設定來源：%s；伺服器 %s；模型 %s' ;;
-      d_conf_bad) echo '找不到模型伺服器（沒有設定，埠 %s 也沒有回應）→ 啟動你的模型伺服器，或跑 claude-local setup' ;;
-      d_up) echo '伺服器有回應（%s/v1/models）' ;;
-      d_up_bad) echo '伺服器沒有回應（%s）→ 確認它有在跑、位址與金鑰對不對' ;;
-      d_served_bad) echo '伺服器現在沒有「%s」這個模型（它有的：%s）→ 載入它，或用 claude-local setup --model 換一個' ;;
-      d_msg) echo '對話來回成功（/v1/messages，%s 秒）' ;;
-      d_msg_bad) echo '對話來回失敗（/v1/messages 回 HTTP %s）→ 這個伺服器要支援 Anthropic 的 Messages 介面；看它的版本與說明' ;;
-      d_tool) echo '工具呼叫成功（模型回了 tool_use，%s 秒）' ;;
-      d_tool_bad) echo '工具呼叫失敗（HTTP %s，回應裡沒有 tool_use）→ Claude Code 靠工具做事；換一顆支援工具呼叫的模型，或打開伺服器的工具呼叫（例如 llama.cpp 的 --jinja）' ;;
-      d_ctx) echo '上下文 %sK' ;;
-      d_ctx_unknown) echo '讀不到上下文大小：Claude Code 會當成 100 萬，快滿的時候不會先整理前文 → 伺服器的 /v1/models 沒有報這個數字時無解，留意長對話' ;;
-      d_fit) echo '開場提示放得下（不載連接器約 23K token）' ;;
-      d_fit_bad) echo '上下文 %sK 太小，Claude Code 的開場提示加上它保留的空間放不下 → 把伺服器的上下文開到 %sK 以上' ;;
-      d_ar) echo 'agent-reach 有裝：模型可以用它上網搜尋（搜尋的關鍵字會送到外面的搜尋服務）' ;;
-      d_ar_bad) echo 'agent-reach 沒裝：模型沒辦法上網搜尋 → uv tool install https://github.com/Panniantong/Agent-Reach/releases/latest/download/agent-reach.zip && agent-reach setup' ;;
-      d_good) echo '都好了。跑 claude-local 開始用。' ;;
-      d_bad) echo '有 %s 項沒過，照「→」後面的做完再跑一次 claude-local doctor。' ;;
-      s_detected) echo '偵測到：伺服器 %s，模型 %s（來源：%s）' ;;
-      s_nothing) echo '沒有偵測到在跑的模型伺服器。' ;;
-      s_need) echo '少了伺服器位址或模型名字。用法：claude-local setup --base-url http://127.0.0.1:8080 --model <名字> [--key <金鑰> | --key-file <檔案>]' ;;
-      s_ask_url) echo '伺服器位址' ;;
-      s_ask_model) echo '模型名字' ;;
-      s_ask_key) echo '金鑰（沒有就直接按 Enter）' ;;
-      s_wrote) echo '寫好了：%s。接著跑 claude-local doctor。' ;;
-      s_backup) echo '原本的設定另存成 %s' ;;
-      u_same) echo '已經是最新的（%s）。' ;;
-      u_done) echo '更新好了：%s → %s' ;;
-      u_fail) echo '更新沒有成功：下載不到 %s，或下載到的不是可以執行的程式。現在這一份沒有動。' ;;
-      un_done) echo '移除了 %s。' ;;
-      un_restored) echo '把原本的連結接回去了：%s → %s' ;;
-      un_kept) echo '設定留著：%s（要一起刪：claude-local uninstall --purge）。agent-reach 沒有動（要移除：agent-reach uninstall）。' ;;
-      un_purged) echo '設定也刪了：%s' ;;
-      un_none) echo '找不到安裝紀錄（%s），沒有東西可以移除。' ;;
-      src_env) echo '環境變數' ;;
-      src_config) echo '設定檔' ;;
-      src_macmini) echo '這台的 macmini-setup' ;;
-      src_probe) echo '本機埠 %s' ;;
-      no_list) echo '模型伺服器 %s 有回應，但回的不是模型清單，不知道它現在有哪個模型，所以沒有啟動。跑 claude-local doctor，或用 CLAUDE_LOCAL_MODEL 指定模型。' ;;
-      keyfile_missing) echo '找不到金鑰檔 %s。改設定檔裡的 api_key_file，或改 CLAUDE_LOCAL_API_KEY_FILE。' ;;
-      key_not_sent) echo '設定檔裡的金鑰是給 %s 的，這次的伺服器是 %s，所以沒有送出那把金鑰。這個伺服器要金鑰的話，給 CLAUDE_LOCAL_API_KEY 或 CLAUDE_LOCAL_API_KEY_FILE。' ;;
-      api_key_unset) echo '環境裡有 ANTHROPIC_API_KEY：它不會被送到本機的伺服器，這次執行把它拿掉了。' ;;
-      sys_web_ar_hint) echo '要上網查，可以用 Bash 跑 agent-reach web search "關鍵字"（回 JSON），讀網頁用 agent-reach web read <網址>。' ;;
-      d_list_bad) echo '伺服器有回應，但 /v1/models 回的不是模型清單，也沒有指定模型 → claude-local setup --model <名字>' ;;
-      d_list_unknown) echo '/v1/models 回的不是模型清單：無法確認「%s」在不在，也讀不到上下文大小' ;;
-      s_need_value) echo '%s 後面要接一個值。' ;;
-      s_keyref) echo '金鑰沒有抄進設定檔，設定檔只記它在哪裡：%s' ;;
-      un_bad_flag) echo 'uninstall 不認得 %s。用法：claude-local uninstall [--purge]' ;;
-      un_not_mine) echo '這一份（%s）不在安裝紀錄裡，所以沒有移除任何東西。紀錄裡有：%s' ;;
-      un_restored_file) echo '把原本在這裡的程式放回去了：%s' ;;
-      un_restored_dangling) echo '把原本的連結接回去了：%s → %s，但它指到的東西現在不存在。' ;;
-      un_not_restored) echo '原本的程式沒有放回去：備份 %s 已經不在了。' ;;
-      *) echo "$1" ;;
-    esac
-  else
-    case "$1" in
-      no_claude) echo 'Claude Code (the claude command) is not installed. Install it first: curl -fsSL https://claude.ai/install.sh | bash' ;;
-      no_config) echo 'No model server to talk to: nothing is configured and none of the usual local ports (%s) answered. Start your model server, or run: claude-local setup' ;;
-      down) echo 'Cannot reach the model server at %s, so Claude Code was not started. Check that it is running; details: claude-local doctor' ;;
-      not_served) echo 'The server at %s answered, but it has no model "%s" right now, so Claude Code was not started. It has: %s' ;;
-      using) echo 'Using local model %s (context %sK)%s' ;;
-      using_unknown) echo 'Using local model %s (context size unknown, so Claude Code was not given a limit and assumes 1M)%s' ;;
-      note_lean) echo '; connectors and plugin tools not loaded (to load: CLAUDE_LOCAL_MCP=1)' ;;
-      note_search_ar) echo '; built-in web search is off, agent-reach is used instead' ;;
-      note_search_none) echo '; no web search' ;;
-      small_ctx) echo 'This model has a %sK context; the opening prompt of Claude Code alone is about %sK, so it will fill up quickly and keep compacting.' ;;
-      user_deny) echo 'You passed --disallowedTools yourself, so the built-in web search was not turned off for you (it fails on local models); add WebSearch to your list to turn it off.' ;;
-      user_append_file) echo 'You passed --append-system-prompt-file, so the "this is a local model" sentence was not added; asked who it is, it may say it is Claude.' ;;
-      sys_who) echo 'Important correction: the answers in this conversation come from the local model "%s" running on the user'"'"'s own machine through the Claude Code tool. You are not Claude and not any Anthropic model. When asked which model or LLM you are or who made you, say you are the local model "%s"; do not run commands or read files to answer that.' ;;
-      sys_web_ar) echo 'There is no built-in web search here. To look something up, run agent-reach web search "<query>" through Bash (it prints JSON) and read a page with agent-reach web read <url>; agent-reach channels lists other sites it can query.' ;;
-      sys_web_none) echo 'There is no web search here; when you already know the URL, read the page with WebFetch or curl.' ;;
-      d_title) echo 'claude-local %s doctor' ;;
-      d_claude_ok) echo 'Claude Code: %s' ;;
-      d_claude_bad) echo 'Claude Code is not installed -> curl -fsSL https://claude.ai/install.sh | bash' ;;
-      d_conf) echo 'settings from: %s; server %s; model %s' ;;
-      d_conf_bad) echo 'no model server found (nothing configured, ports %s did not answer) -> start your model server, or run: claude-local setup' ;;
-      d_up) echo 'server answers (%s/v1/models)' ;;
-      d_up_bad) echo 'server does not answer (%s) -> check that it is running and that the address and key are right' ;;
-      d_served_bad) echo 'the server has no model "%s" right now (it has: %s) -> load it, or pick another: claude-local setup --model <id>' ;;
-      d_msg) echo 'message round trip works (/v1/messages, %ss)' ;;
-      d_msg_bad) echo 'message round trip failed (/v1/messages returned HTTP %s) -> the server must speak the Anthropic Messages API; check its version and docs' ;;
-      d_tool) echo 'tool call works (the model returned tool_use, %ss)' ;;
-      d_tool_bad) echo 'tool call failed (HTTP %s, no tool_use in the reply) -> Claude Code works through tools; use a model that supports tool calls, or enable them on the server (for example --jinja on llama.cpp)' ;;
-      d_ctx) echo 'context %sK' ;;
-      d_ctx_unknown) echo 'context size unknown: Claude Code assumes 1M and will not compact before the real limit -> nothing to fix here unless the server reports it in /v1/models; watch long sessions' ;;
-      d_fit) echo 'the opening prompt fits (about 23K tokens without connectors)' ;;
-      d_fit_bad) echo 'a %sK context is too small for the opening prompt of Claude Code plus the room it keeps free -> raise the server context to %sK or more' ;;
-      d_ar) echo 'agent-reach is installed: the model can search the web with it (search queries go to an outside search service)' ;;
-      d_ar_bad) echo 'agent-reach is not installed: the model cannot search the web -> uv tool install https://github.com/Panniantong/Agent-Reach/releases/latest/download/agent-reach.zip && agent-reach setup' ;;
-      d_good) echo 'All good. Run claude-local to start.' ;;
-      d_bad) echo '%s check(s) failed; do what follows "->" and run claude-local doctor again.' ;;
-      s_detected) echo 'detected: server %s, model %s (from: %s)' ;;
-      s_nothing) echo 'No running model server was detected.' ;;
-      s_need) echo 'Server address or model id missing. Usage: claude-local setup --base-url http://127.0.0.1:8080 --model <id> [--key <key> | --key-file <file>]' ;;
-      s_ask_url) echo 'server address' ;;
-      s_ask_model) echo 'model id' ;;
-      s_ask_key) echo 'API key (press Enter for none)' ;;
-      s_wrote) echo 'Wrote %s. Next: claude-local doctor' ;;
-      s_backup) echo 'the previous config was saved as %s' ;;
-      u_same) echo 'Already up to date (%s).' ;;
-      u_done) echo 'Updated: %s -> %s' ;;
-      u_fail) echo 'Update failed: could not download %s, or what came back is not a runnable script. The installed copy was not touched.' ;;
-      un_done) echo 'Removed %s.' ;;
-      un_restored) echo 'Put the previous link back: %s -> %s' ;;
-      un_kept) echo 'Config kept: %s (to delete it too: claude-local uninstall --purge). agent-reach was left alone (to remove it: agent-reach uninstall).' ;;
-      un_purged) echo 'Config deleted too: %s' ;;
-      un_none) echo 'No install record found (%s); nothing to remove.' ;;
-      src_env) echo 'environment' ;;
-      src_config) echo 'config file' ;;
-      src_macmini) echo 'macmini-setup on this machine' ;;
-      src_probe) echo 'local port %s' ;;
-      no_list) echo 'The server at %s answered, but not with a model list, so there is no telling what it serves and Claude Code was not started. Run claude-local doctor, or name the model with CLAUDE_LOCAL_MODEL.' ;;
-      keyfile_missing) echo 'The key file %s does not exist. Fix api_key_file in the config, or CLAUDE_LOCAL_API_KEY_FILE.' ;;
-      key_not_sent) echo 'The key in the config file is for %s and this run talks to %s, so that key was not sent. If this server needs a key, give CLAUDE_LOCAL_API_KEY or CLAUDE_LOCAL_API_KEY_FILE.' ;;
-      api_key_unset) echo 'ANTHROPIC_API_KEY is set in the environment: it is not sent to the local server and was removed for this run.' ;;
-      sys_web_ar_hint) echo 'To look something up you can run agent-reach web search "<query>" through Bash (it prints JSON) and read a page with agent-reach web read <url>.' ;;
-      d_list_bad) echo 'the server answers, but /v1/models is not a model list and no model is configured -> claude-local setup --model <id>' ;;
-      d_list_unknown) echo '/v1/models is not a model list: cannot confirm that "%s" is there, and the context size is unknown' ;;
-      s_need_value) echo '%s needs a value.' ;;
-      s_keyref) echo 'the key was not copied; the config points at where it is: %s' ;;
-      un_bad_flag) echo 'uninstall does not know %s. Usage: claude-local uninstall [--purge]' ;;
-      un_not_mine) echo 'This copy (%s) is not in the install record, so nothing was removed. Recorded installs: %s' ;;
-      un_restored_file) echo 'Put back the program that was here before: %s' ;;
-      un_restored_dangling) echo 'Put the previous link back: %s -> %s, but what it points at does not exist now.' ;;
-      un_not_restored) echo 'The previous program was not put back: its backup %s is gone.' ;;
-      *) echo "$1" ;;
-    esac
-  fi
-}
-# shellcheck disable=SC2059   # the format comes from the table above
-msg() { local k="$1"; shift; printf "$(fmt "$k")\n" "$@"; }
-say() { printf 'claude-local: %s\n' "$(msg "$@")" >&2; }
+# 寫訊息的規矩：變數後面緊接全形字時一律寫成 ${名字}。bash 3.2 在 UTF-8 語系下會把
+# 全形字的第一個位元組讀進變數名字裡（測試會掃）。
+say() { printf 'claude-local: %s\n' "$*" >&2; }
 
-# ---------- small helpers (curl, awk, sed, grep only: nothing a fresh Mac lacks) ----------
+# ---------- 小工具（只用 curl、awk、sed、grep：新的 Mac 上都有，不需要 jq 或 python）----------
 TMPD=""
 cleanup() { [ -z "$TMPD" ] || rm -rf "$TMPD"; }
 trap cleanup EXIT
@@ -197,9 +38,9 @@ trap 'exit 130' INT
 trap 'exit 143' TERM HUP
 tmpd() { [ -n "$TMPD" ] || TMPD="$(mktemp -d "${TMPDIR:-/tmp}/claude-local.XXXXXX")"; }
 
-# http <url> [curl args…]  → body in HTTP_BODY, status in HTTP_CODE; never fails the script.
-# (Variables, not stdout: a $(…) would run it in a subshell and lose the status.)
-# The key goes to curl in a private file, not on its command line, where `ps` would show it.
+# http <網址> [curl 參數…]  → 內容在 HTTP_BODY，狀態碼在 HTTP_CODE；不會讓整支腳本失敗。
+# （用變數不用標準輸出：包在 $(…) 裡會在子行程跑，狀態碼就丟了。）
+# 金鑰用一個只有自己讀得到的檔案交給 curl，不放在命令列上（ps 看得到命令列）。
 HTTP_CODE=000; HTTP_BODY=""
 http() {
   local url="$1" k; shift
@@ -215,25 +56,18 @@ http() {
   HTTP_BODY="$(cat "$TMPD/body" 2>/dev/null || true)"
   rm -f "$TMPD/body" "$TMPD/curl.conf"
 }
-# flatten <models|all>: JSON on stdin → one line per scalar value: index<TAB>path<TAB>value.
-# "models" walks the objects of the model list (the "data" array, or a top-level array):
-# index is the object's position, path is relative to it (id, status.context_tokens).
-# Values inside nested arrays are skipped, so an "id" in there is never taken for a model.
-# "all" walks the whole document with index 0.
+# flatten：標準輸入是 /v1/models 的 JSON，輸出每個模型物件裡的純量值，一行一個：
+#   第幾個模型<TAB>路徑<TAB>值      （路徑例：id、context_length、status.context_tokens）
+# 只認 "data" 陣列裡的物件；巢狀陣列裡的東西不算。看不懂的輸入就沒有輸出（寧可不知道，不要猜錯）。
 flatten() {
-  tr -d '\n\r' | LC_ALL=C awk -v mode="$1" '
+  tr -d '\n\r' | LC_ALL=C awk '
     function emit(v,   p, d) {
       if (base == 0 || depth < base) return
       p = ""
       for (d = base; d <= depth; d++) { if (type[d] != "o") return; p = p (d > base ? "." : "") key[d] }
-      gsub(/\t/, " ", v); print (base > 1 ? idx[base - 1] : 0) "\t" p "\t" v
+      gsub(/\t/, " ", v); print idx[base - 1] "\t" p "\t" v
     }
-    function setbase() {
-      if (mode == "all") base = 1
-      else if (depth >= 1 && type[1] == "a") base = 2
-      else if (depth >= 2 && type[1] == "o" && key[1] == "data" && type[2] == "a") base = 3
-      else base = 0
-    }
+    function setbase() { base = (depth >= 2 && type[1] == "o" && key[1] == "data" && type[2] == "a") ? 3 : 0 }
     { s = s $0 }
     END {
       n = length(s); i = 1; depth = 0; base = 0
@@ -273,80 +107,38 @@ norm_url() {
 }
 now() { date +%s; }
 
-# ---------- which server, which model ----------
-BASE=""; KEY=""; MODEL=""; SOURCE=""; SOURCE_ARG=""
-KEY_FILE=""; KEY_VAR=""        # where the key was read from, when it came from a file
-KEY_DROPPED=""                 # the address a config key was for, when it was not used
-TITLE_SET=""                   # a name for the model chosen by the user: wins over what the server reports
-KEYFILE_MISSING=""
-# key_from_file <file> [variable]: the first line of the file, or NAME=value inside it.
-key_from_file() {
-  [ -f "$1" ] || { KEYFILE_MISSING="$1"; return 1; }
-  if [ -n "${2:-}" ]; then KEY="$(conf_get "$2" "$1")"; else KEY="$(head -1 "$1" | tr -d '\r\n')"; fi
-  KEY_FILE="$1"; KEY_VAR="${2:-}"
-}
-# resolve: 0 = found, 1 = nothing to talk to, 4 = a key file that does not exist.
-# A key is only sent to the address it was given for: a key from the config file is
-# dropped when the environment points somewhere else.
+# ---------- 連哪一個伺服器、哪一個模型 ----------
+# resolve：0＝找到了；1＝沒有設定；4＝設定裡的金鑰檔不存在。
+# 位址與金鑰一定來自同一個地方，金鑰不會被送到別的位址。
+BASE=""; KEY=""; MODEL=""; TITLE_SET=""; SOURCE=""; KEYFILE_MISSING=""
 resolve() {
-  local env_url cfg_url="" cfg_model="" cfg_key="" cfg_keyfile="" cfg_keyvar=""
-  BASE=""; KEY=""; SOURCE=""; SOURCE_ARG=""; KEY_FILE=""; KEY_VAR=""; KEY_DROPPED=""; KEYFILE_MISSING=""
-  MODEL="${CLAUDE_LOCAL_MODEL:-}"
-  TITLE_SET="${CLAUDE_LOCAL_TITLE:-}"
-  env_url="$(norm_url "${CLAUDE_LOCAL_BASE_URL:-}")"
+  local f mm
+  BASE=""; KEY=""; MODEL=""; TITLE_SET=""; SOURCE=""; KEYFILE_MISSING=""
   if [ -f "$CONFIG" ]; then
-    cfg_url="$(norm_url "$(conf_get base_url "$CONFIG")")"; cfg_model="$(conf_get model "$CONFIG")"
-    [ -n "$TITLE_SET" ] || TITLE_SET="$(conf_get title "$CONFIG")"
-    cfg_key="$(conf_get api_key "$CONFIG")"; cfg_keyfile="$(conf_get api_key_file "$CONFIG")"; cfg_keyvar="$(conf_get api_key_var "$CONFIG")"
-  fi
-  if [ -n "$env_url" ]; then BASE="$env_url"; SOURCE=src_env
-  elif [ -n "$cfg_url" ]; then BASE="$cfg_url"; SOURCE=src_config; fi
-  [ -n "$MODEL" ] || MODEL="$cfg_model"
-  if [ -n "${CLAUDE_LOCAL_API_KEY:-}" ]; then
-    KEY="$CLAUDE_LOCAL_API_KEY"
-  elif [ -n "${CLAUDE_LOCAL_API_KEY_FILE:-}" ]; then
-    key_from_file "$CLAUDE_LOCAL_API_KEY_FILE" || return 4
-  elif [ -n "$cfg_key$cfg_keyfile" ]; then
-    if [ -n "$cfg_url" ] && [ -n "$BASE" ] && [ "$BASE" != "$cfg_url" ]; then
-      KEY_DROPPED="$cfg_url"
-    elif [ -n "$cfg_key" ]; then
-      KEY="$cfg_key"
-    else
-      key_from_file "$cfg_keyfile" "$cfg_keyvar" || return 4
+    BASE="$(norm_url "$(conf_get base_url "$CONFIG")")"; MODEL="$(conf_get model "$CONFIG")"
+    if [ -n "$BASE" ]; then
+      SOURCE="設定檔"; TITLE_SET="$(conf_get title "$CONFIG")"; f="$(conf_get api_key_file "$CONFIG")"
+      if [ -n "$f" ]; then
+        [ -f "$f" ] || { KEYFILE_MISSING="$f"; return 4; }
+        KEY="$(head -1 "$f" | tr -d '\r\n')"
+      fi
     fi
   fi
-  # a known local setup (optional adapter): macmini-setup keeps its gateway address and key here
-  local mm="${XDG_CONFIG_HOME:-$HOME/.config}/macmini-setup/llm.env"
+  # 作者自己的機器（macmini-setup）：閘道的位址與金鑰在它的 llm.env，對外的模型名字固定是 main；
+  # 真正的模型名字與上下文由閘道寫在 /v1/models 的 status 裡（見 discover）。
+  mm="${XDG_CONFIG_HOME:-$HOME/.config}/macmini-setup/llm.env"
   if [ -z "$BASE" ] && [ -f "$mm" ]; then
     BASE="$(norm_url "$(conf_get LLM_BASE_URL "$mm")")"
-    if [ -n "$BASE" ]; then
-      SOURCE=src_macmini
-      if [ -z "$KEY" ]; then key_from_file "$mm" LLM_API_KEY || true; fi
-      [ -n "$MODEL" ] || MODEL=main
-    fi
+    if [ -n "$BASE" ]; then SOURCE="macmini-setup 的閘道"; KEY="$(conf_get LLM_API_KEY "$mm")"; MODEL=main; fi
   fi
-  # the usual local ports: the first one that lists models
-  if [ -z "$BASE" ]; then
-    local p ids
-    for p in $PROBE_PORTS; do
-      http "http://127.0.0.1:$p/v1/models" -m 2
-      [ "$HTTP_CODE" = 200 ] || continue
-      ids="$(flat_ids "$(printf '%s' "$HTTP_BODY" | flatten models)")"
-      if [ -n "$ids" ]; then
-        BASE="http://127.0.0.1:$p"; SOURCE=src_probe; SOURCE_ARG="$p"
-        [ -n "$MODEL" ] || MODEL="$(printf '%s\n' "$ids" | head -1)"
-        break
-      fi
-    done
-  fi
-  [ -n "$BASE" ] || return 1
+  if [ -z "$BASE" ] || [ -z "$MODEL" ]; then return 1; fi
   return 0
 }
-# After resolve: ask the server what it has.
-#   UP      the server answered /v1/models
-#   LISTED  the answer was a model list (0: cannot tell what is served)
-#   SERVED  the model is in the list
-#   CTX     its context size, empty when unknown: a wrong number is worse than none
+# discover：問伺服器現在有什麼。
+#   UP      /v1/models 有回應
+#   LISTED  回的是模型清單（0：無法確認有哪些模型）
+#   SERVED  清單裡有這個模型
+#   CTX     它的上下文大小；讀不到就留空（錯的數字比沒有數字糟）
 UP=0; LISTED=1; SERVED=1; IDS=""; TITLE=""; CTX=""
 discover() {
   local flat i k v
@@ -354,167 +146,119 @@ discover() {
   http "$BASE/v1/models" -m 5
   [ "$HTTP_CODE" = 200 ] || return 0
   UP=1
-  flat="$(printf '%s' "$HTTP_BODY" | flatten models)"
+  flat="$(printf '%s' "$HTTP_BODY" | flatten)"
   IDS="$(flat_ids "$flat" | tr '\n' ' ' | sed 's/ *$//')"
   if [ -z "$IDS" ]; then LISTED=0; return 0; fi
-  [ -n "$MODEL" ] || MODEL="${IDS%% *}"
-  TITLE="${TITLE_SET:-$MODEL}"
   i="$(flat_idx "$flat" "$MODEL")"
   if [ -z "$i" ]; then SERVED=0; return 0; fi
-  [ -n "$TITLE_SET" ] || for k in status.serves_title display_name; do v="$(flat_get "$flat" "$i" "$k")"; [ -z "$v" ] || { TITLE="$v"; break; }; done
+  # 稱呼：setup --title 取的優先，再來是閘道報的（status.serves_title），都沒有就用模型名字
+  if [ -z "$TITLE_SET" ]; then v="$(flat_get "$flat" "$i" status.serves_title)"; [ -z "$v" ] || TITLE="$v"; fi
+  # 上下文：閘道報 status.context_tokens，Splash 報 context_length 與 max_model_len
   for k in status.context_tokens context_length max_model_len; do
     v="$(flat_get "$flat" "$i" "$k")"
     case "$v" in ''|0|*[!0-9]*) ;; *) CTX="$v"; break ;; esac
   done
-  # llama.cpp reports the running context in /props; only trusted when it serves one model
-  if [ -z "$CTX" ] && [ "$IDS" = "${IDS%% *}" ]; then
-    http "$BASE/props" -m 3
-    if [ "$HTTP_CODE" = 200 ]; then
-      v="$(printf '%s' "$HTTP_BODY" | flatten all | awk -F'\t' '$2 == "default_generation_settings.n_ctx" { print $3; exit }')"
-      case "$v" in ''|0|*[!0-9]*) ;; *) CTX="$v" ;; esac
-    fi
-  fi
   return 0
 }
 
 # ---------- help ----------
 cmd_help() {
-  if [ "$ZH" = 1 ]; then cat <<EOF
-claude-local ${VERSION}：讓 Claude Code 接你自己機器上的模型伺服器（非官方）
+  cat <<EOF
+claude-local ${VERSION}：讓 Claude Code 接這台機器上的本地模型（非官方）
 
-  claude-local [claude 的參數…]      啟動 Claude Code，接本機的模型
-  claude-local -p "問題" </dev/null   一次問完；不在終端機裡跑時要加 </dev/null
-  claude-local doctor                 逐項檢查，告訴你下一步
-  claude-local setup [--base-url 位址] [--model 名字] [--key 金鑰 | --key-file 檔案 | --no-key] [--title 模型的稱呼]
+  claude-local [claude 的參數…]       啟動 Claude Code，接本機的模型
+  claude-local -p "問題" </dev/null    一次問完；不在終端機裡跑時要加 </dev/null
+  claude-local doctor                  逐項檢查，告訴你下一步
+  claude-local setup --base-url 位址 --model 名字 [--key-file 金鑰檔] [--title 模型的稱呼]
   claude-local update | uninstall [--purge] | --version | --help
 
-環境變數：CLAUDE_LOCAL_BASE_URL、CLAUDE_LOCAL_API_KEY、CLAUDE_LOCAL_API_KEY_FILE、CLAUDE_LOCAL_MODEL、CLAUDE_LOCAL_TITLE、
-          CLAUDE_LOCAL_MCP=1（載連接器與外掛工具）、CLAUDE_LOCAL_LANG=zh|en
-設定檔：$CONFIG
+設定檔：${CONFIG}
+CLAUDE_LOCAL_MCP=1：載入連接器與外掛工具（預設不載，開場提示會小很多）
 
 其他參數與子指令（mcp、plugin…）原樣交給 claude。Claude Code 自己的說明：claude --help；
 它自己的 doctor 與 update：直接跑 claude doctor、claude update。
 EOF
-  else cat <<EOF
-claude-local $VERSION: run Claude Code against a model server on your own machine (unofficial)
-
-  claude-local [claude options…]      start Claude Code on the local model
-  claude-local -p "question" </dev/null   one shot; outside a terminal add </dev/null
-  claude-local doctor                 check everything and say what to do next
-  claude-local setup [--base-url URL] [--model ID] [--key KEY | --key-file FILE | --no-key] [--title NAME]
-  claude-local update | uninstall [--purge] | --version | --help
-
-Environment: CLAUDE_LOCAL_BASE_URL, CLAUDE_LOCAL_API_KEY, CLAUDE_LOCAL_API_KEY_FILE, CLAUDE_LOCAL_MODEL, CLAUDE_LOCAL_TITLE,
-             CLAUDE_LOCAL_MCP=1 (load connectors and plugin tools), CLAUDE_LOCAL_LANG=zh|en
-Config file: $CONFIG
-
-Everything else, including subcommands such as mcp and plugin, goes to claude unchanged.
-Claude Code's own help: claude --help; its own doctor and update: claude doctor, claude update.
-EOF
-  fi
 }
 
 # ---------- doctor ----------
 cmd_doctor() {
-  local bad=0 t out m rc=0
-  ok() { printf '[ok] %s\n' "$(msg "$@")"; }
-  no() { printf '[!!] %s\n' "$(msg "$@")"; bad=$((bad + 1)); }
-  warn() { printf '[--] %s\n' "$(msg "$@")"; }
-  msg d_title "$VERSION"
-  if command -v claude >/dev/null 2>&1; then ok d_claude_ok "$(claude --version 2>/dev/null | head -1)"; else no d_claude_bad; fi
+  local bad=0 t m rc=0
+  ok() { printf '[ok] %s\n' "$*"; }
+  no() { printf '[!!] %s\n' "$*"; bad=$((bad + 1)); }
+  warn() { printf '[--] %s\n' "$*"; }
+  echo "claude-local ${VERSION} 檢查"
+  if command -v claude >/dev/null 2>&1; then ok "Claude Code：$(claude --version 2>/dev/null | head -1)"; else no "Claude Code 沒裝 → curl -fsSL https://claude.ai/install.sh | bash"; fi
   resolve || rc=$?
   if [ "$rc" = 4 ]; then
-    no keyfile_missing "$KEYFILE_MISSING"
+    no "找不到金鑰檔 ${KEYFILE_MISSING} → 改 ${CONFIG} 裡的 api_key_file，或重跑 claude-local setup"
   elif [ "$rc" != 0 ]; then
-    no d_conf_bad "$PROBE_PORTS"
+    no "還沒設定要連哪個模型伺服器 → claude-local setup --base-url http://127.0.0.1:8840 --model main --key-file <金鑰檔>"
   else
     discover
-    ok d_conf "$(msg "$SOURCE" "$SOURCE_ARG")" "$BASE" "${MODEL:-?}"
-    [ -z "$KEY_DROPPED" ] || warn key_not_sent "$KEY_DROPPED" "$BASE"
+    ok "設定來源：${SOURCE}；伺服器 ${BASE}；模型 ${MODEL}"
     if [ "$UP" != 1 ]; then
-      no d_up_bad "$BASE"
-    elif [ "$LISTED" != 1 ] && [ -z "$MODEL" ]; then
-      ok d_up "$BASE"; no d_list_bad
+      no "伺服器沒有回應（${BASE}）→ 確認 Splash 有在跑、位址與金鑰對不對"
     elif [ "$SERVED" != 1 ]; then
-      ok d_up "$BASE"; no d_served_bad "$MODEL" "$IDS"
+      ok "伺服器有回應（${BASE}/v1/models）"
+      no "伺服器現在沒有「${MODEL}」這個模型（它有的：${IDS}）→ 用 claude-local setup 把 --model 改成它有的名字"
     else
-      ok d_up "$BASE"
-      [ "$LISTED" = 1 ] || warn d_list_unknown "$MODEL"
+      ok "伺服器有回應（${BASE}/v1/models）"
+      [ "$LISTED" = 1 ] || warn "/v1/models 回的不是模型清單：無法確認「${MODEL}」在不在，也讀不到上下文大小"
       m="$(jesc "$MODEL")"
       t="$(now)"
       http "$BASE/v1/messages" -m 180 -H 'content-type: application/json' -H 'anthropic-version: 2023-06-01' \
-        -d '{"model":"'"$m"'","max_tokens":64,"messages":[{"role":"user","content":"Reply with the single word: pong"}]}'; out="$HTTP_BODY"
-      if [ "$HTTP_CODE" = 200 ] && printf '%s' "$out" | grep -q '"content"'; then ok d_msg "$(($(now) - t))"; else no d_msg_bad "$HTTP_CODE"; fi
+        -d '{"model":"'"$m"'","max_tokens":64,"messages":[{"role":"user","content":"Reply with the single word: pong"}]}'
+      if [ "$HTTP_CODE" = 200 ] && printf '%s' "$HTTP_BODY" | grep -q '"content"'; then ok "對話來回成功（/v1/messages，$(($(now) - t)) 秒）"; else no "對話來回失敗（/v1/messages 回 HTTP ${HTTP_CODE}）→ 確認 Splash 是 1.7.6 以上"; fi
       t="$(now)"
       http "$BASE/v1/messages" -m 180 -H 'content-type: application/json' -H 'anthropic-version: 2023-06-01' \
-        -d '{"model":"'"$m"'","max_tokens":512,"tools":[{"name":"get_time","description":"Returns the current time.","input_schema":{"type":"object","properties":{},"required":[]}}],"messages":[{"role":"user","content":"What time is it? Use the get_time tool."}]}'; out="$HTTP_BODY"
-      if [ "$HTTP_CODE" = 200 ] && printf '%s' "$out" | grep -q '"tool_use"'; then ok d_tool "$(($(now) - t))"; else no d_tool_bad "$HTTP_CODE"; fi
+        -d '{"model":"'"$m"'","max_tokens":512,"tools":[{"name":"get_time","description":"Returns the current time.","input_schema":{"type":"object","properties":{},"required":[]}}],"messages":[{"role":"user","content":"What time is it? Use the get_time tool."}]}'
+      if [ "$HTTP_CODE" = 200 ] && printf '%s' "$HTTP_BODY" | grep -q '"tool_use"'; then ok "工具呼叫成功（模型回了 tool_use，$(($(now) - t)) 秒）"; else no "工具呼叫失敗（HTTP ${HTTP_CODE}，回應裡沒有 tool_use）→ Claude Code 靠工具做事；確認載的是 README 那一顆模型"; fi
       if [ -n "$CTX" ]; then
-        ok d_ctx "$((CTX / 1024))"
-        if [ "$CTX" -ge "$FIT_LEAN" ]; then ok d_fit; else no d_fit_bad "$((CTX / 1024))" "$((FIT_LEAN / 1024))"; fi
+        ok "上下文 $((CTX / 1024))K"
       elif [ "$LISTED" = 1 ]; then
-        warn d_ctx_unknown
+        warn "讀不到上下文大小：Claude Code 會當成 100 萬，快滿的時候不會先整理前文"
       fi
     fi
   fi
-  if command -v agent-reach >/dev/null 2>&1; then ok d_ar; else warn d_ar_bad; fi
-  if [ "$bad" = 0 ]; then msg d_good; return 0; fi
-  msg d_bad "$bad"; return 1
+  if command -v agent-reach >/dev/null 2>&1; then
+    ok "agent-reach 有裝：模型可以用它上網搜尋（搜尋的關鍵字會送到外面的搜尋服務）"
+  else
+    warn "agent-reach 沒裝：模型沒辦法上網搜尋 → uv tool install https://github.com/Panniantong/Agent-Reach/releases/latest/download/agent-reach.zip && agent-reach setup"
+  fi
+  if [ "$bad" = 0 ]; then echo "都好了。跑 claude-local 開始用。"; return 0; fi
+  echo "有 ${bad} 項沒過，照「→」後面的做完再跑一次 claude-local doctor。"; return 1
 }
 
 # ---------- setup ----------
 cmd_setup() {
-  local url="" model="" key="" keyfile="" keyvar="" title="" nokey=0 given=0 a rc=0
+  local url="" model="" keyfile="" title="" usage="用法：claude-local setup --base-url http://127.0.0.1:8840 --model main [--key-file 金鑰檔] [--title 模型的稱呼]"
   while [ $# -gt 0 ]; do
     case "$1" in
-      --base-url|--model|--key|--key-file|--title)
-        if [ $# -lt 2 ] || [ -z "$2" ]; then say s_need_value "$1"; return 2; fi
-        case "$1" in --base-url) url="$2" ;; --model) model="$2" ;; --key) key="$2" ;; --key-file) keyfile="$2" ;; --title) title="$2" ;; esac
-        given=1; shift ;;
-      --no-key) nokey=1; given=1 ;;
-      *) say s_need; return 2 ;;
+      --base-url|--model|--key-file|--title)
+        if [ $# -lt 2 ] || [ -z "$2" ]; then say "$1 後面要接一個值。"; return 2; fi
+        case "$1" in --base-url) url="$2" ;; --model) model="$2" ;; --key-file) keyfile="$2" ;; --title) title="$2" ;; esac
+        shift ;;
+      *) say "setup 不認得 $1。${usage}"; return 2 ;;
     esac
     shift
   done
-  # what is there now (ignoring an existing config, so detection shows the machine, not the file)
-  local d_url="" d_model="" d_key="" d_keyfile="" d_keyvar=""
-  CONFIG=/nonexistent resolve || rc=$?
-  if [ "$rc" = 0 ]; then
-    discover
-    msg s_detected "$BASE" "${MODEL:-?}" "$(msg "$SOURCE" "$SOURCE_ARG")"
-    d_url="$BASE"; d_model="$MODEL"; d_key="$KEY"; d_keyfile="$KEY_FILE"; d_keyvar="$KEY_VAR"
-  else
-    msg s_nothing
-  fi
-  if [ "$given" = 0 ] && [ -t 0 ]; then
-    printf '%s [%s]: ' "$(msg s_ask_url)" "$d_url"; read -r a || a=""; url="${a:-$d_url}"
-    printf '%s [%s]: ' "$(msg s_ask_model)" "$d_model"; read -r a || a=""; model="${a:-$d_model}"
-    printf '%s: ' "$(msg s_ask_key)"; read -r a || a=""; key="$a"
-  fi
-  [ -n "$url" ] || url="$d_url"
-  [ -n "$model" ] || model="$d_model"
   url="$(norm_url "$url")"
-  # No key given and the server is the detected one: keep using the detected key, by
-  # pointing at the file it lives in when there is one instead of copying the secret.
-  if [ -z "$key" ] && [ -z "$keyfile" ] && [ "$nokey" = 0 ] && [ -n "$url" ] && [ "$url" = "$d_url" ]; then
-    if [ -n "$d_keyfile" ]; then keyfile="$d_keyfile"; keyvar="$d_keyvar"; else key="$d_key"; fi
+  if [ -z "$url" ] || [ -z "$model" ]; then say "少了伺服器位址或模型名字。${usage}"; return 2; fi
+  if [ -n "$keyfile" ]; then
+    [ -f "$keyfile" ] || { say "找不到金鑰檔 ${keyfile}。"; return 2; }
+    keyfile="$(cd "$(dirname "$keyfile")" && pwd -P)/$(basename "$keyfile")"   # 設定檔裡記完整路徑；金鑰本身不抄進來
   fi
-  if [ "$nokey" = 1 ]; then key=""; keyfile=""; keyvar=""; fi
-  if [ -z "$url" ] || [ -z "$model" ]; then say s_need; return 2; fi
   mkdir -p "$CONFIG_DIR"
-  if [ -f "$CONFIG" ]; then cp "$CONFIG" "$CONFIG.bak"; msg s_backup "$CONFIG.bak"; fi
+  if [ -f "$CONFIG" ]; then cp "$CONFIG" "$CONFIG.bak"; echo "原本的設定另存成 ${CONFIG}.bak"; fi
   ( umask 077
-    { printf '# claude-local config. Written by: claude-local setup\n'
+    { printf '# claude-local 的設定，由 claude-local setup 寫的\n'
       printf 'base_url=%s\n' "$url"
       printf 'model=%s\n' "$model"
-      [ -z "$key" ] || printf 'api_key=%s\n' "$key"
       [ -z "$keyfile" ] || printf 'api_key_file=%s\n' "$keyfile"
-      [ -z "$keyvar" ] || printf 'api_key_var=%s\n' "$keyvar"
       [ -z "$title" ] || printf 'title=%s\n' "$title"
     } > "$CONFIG" )
   chmod 600 "$CONFIG"
-  [ -z "$keyfile" ] || msg s_keyref "$keyfile"
-  msg s_wrote "$CONFIG"
+  echo "寫好了：${CONFIG}。接著跑 claude-local doctor。"
 }
 
 # ---------- update / uninstall ----------
@@ -523,38 +267,42 @@ self_abs() { local p; p="$(self_path)"; printf '%s/%s' "$(cd "$(dirname "$p")" &
 cmd_update() {
   local new me; me="$(self_path)"; tmpd
   if ! curl -fsSL -m 60 -o "$TMPD/new" "$RAW/claude-local" 2>/dev/null || ! head -1 "$TMPD/new" | grep -q '^#!.*bash' || ! bash -n "$TMPD/new" 2>/dev/null; then
-    say u_fail "$RAW/claude-local"; return 1
+    say "更新沒有成功：下載不到 ${RAW}/claude-local，或下載到的不是可以執行的程式。現在這一份沒有動。"; return 1
   fi
-  if cmp -s "$TMPD/new" "$me"; then msg u_same "$VERSION"; return 0; fi
+  if cmp -s "$TMPD/new" "$me"; then echo "已經是最新的（${VERSION}）。"; return 0; fi
   new="$(sed -n 's/^VERSION="\(.*\)"$/\1/p' "$TMPD/new" | head -1)"
   chmod 755 "$TMPD/new"; mv "$TMPD/new" "$me"
-  msg u_done "$VERSION" "${new:-?}"
+  echo "更新好了：${VERSION} → ${new:-?}"
 }
-# The install record has one line per installed copy: path<TAB>kind<TAB>what was there before
-# (kind: none, link = a link with that target, file = another program, moved to that path).
-# Uninstall removes the copy that is running and puts back what it replaced.
+# 安裝紀錄一行一份：路徑<TAB>種類<TAB>原本在那裡的東西
+# （種類：none；link＝原本是連結，後面是它指到哪；file＝原本是別的程式，後面是它被搬去的路徑）。
+# uninstall 移除正在跑的這一份，並把它換掉的東西放回去。
 cmd_uninstall() {
   local purge=0 me line kind rest a
   for a in "$@"; do
-    case "$a" in --purge) purge=1 ;; *) say un_bad_flag "$a"; return 2 ;; esac
+    case "$a" in --purge) purge=1 ;; *) say "uninstall 不認得 ${a}。用法：claude-local uninstall [--purge]"; return 2 ;; esac
   done
-  if [ ! -f "$MANIFEST" ]; then say un_none "$MANIFEST"; return 1; fi
+  if [ ! -f "$MANIFEST" ]; then say "找不到安裝紀錄（${MANIFEST}），沒有東西可以移除。"; return 1; fi
   me="$(self_abs)"
   line="$(awk -F'\t' -v b="$me" '$1 == b { print; exit }' "$MANIFEST")"
-  if [ -z "$line" ]; then say un_not_mine "$me" "$(awk -F'\t' '{ print $1 }' "$MANIFEST" | tr '\n' ' ')"; return 1; fi
+  if [ -z "$line" ]; then say "這一份（${me}）不在安裝紀錄裡，所以沒有移除任何東西。紀錄裡有：$(awk -F'\t' '{ print $1 }' "$MANIFEST" | tr '\n' ' ')"; return 1; fi
   kind="$(printf '%s\n' "$line" | awk -F'\t' '{ print $2 }')"; rest="$(printf '%s\n' "$line" | awk -F'\t' '{ print $3 }')"
-  rm -f "$me"; msg un_done "$me"
+  rm -f "$me"; echo "移除了 ${me}。"
   case "$kind" in
-    link)   # the same link text in the same place points where it did, whatever the current directory
+    link)   # 同一個位置放回同樣的連結內容，指到的地方就跟原本一樣，不管現在人在哪個目錄
       ln -s "$rest" "$me"
-      if [ -e "$me" ]; then msg un_restored "$me" "$rest"; else msg un_restored_dangling "$me" "$rest"; fi ;;
+      if [ -e "$me" ]; then echo "把原本的連結接回去了：${me} → ${rest}"; else echo "把原本的連結接回去了：${me} → ${rest}，但它指到的東西現在不存在。"; fi ;;
     file)
-      if [ -f "$rest" ]; then mv "$rest" "$me"; msg un_restored_file "$me"; else msg un_not_restored "$rest"; fi ;;
+      if [ -f "$rest" ]; then mv "$rest" "$me"; echo "把原本在這裡的程式放回去了：${me}"; else echo "原本的程式沒有放回去：備份 ${rest} 已經不在了。"; fi ;;
   esac
   tmpd
   awk -F'\t' -v b="$me" '$1 != b' "$MANIFEST" > "$TMPD/manifest" || true
   if [ -s "$TMPD/manifest" ]; then cat "$TMPD/manifest" > "$MANIFEST"; else rm -f "$MANIFEST"; rmdir "$STATE_DIR" 2>/dev/null || true; fi
-  if [ "$purge" = 1 ]; then rm -f "$CONFIG" "$CONFIG.bak"; rmdir "$CONFIG_DIR" 2>/dev/null || true; msg un_purged "$CONFIG"; else msg un_kept "$CONFIG"; fi
+  if [ "$purge" = 1 ]; then
+    rm -f "$CONFIG" "$CONFIG.bak"; rmdir "$CONFIG_DIR" 2>/dev/null || true; echo "設定也刪了：${CONFIG}"
+  else
+    echo "設定留著：${CONFIG}（要一起刪：claude-local uninstall --purge）。agent-reach 沒有動（要移除：agent-reach uninstall）。"
+  fi
 }
 
 case "${1:-}" in
@@ -566,33 +314,30 @@ case "${1:-}" in
   uninstall) shift; cmd_uninstall "$@"; exit $? ;;
 esac
 
-command -v claude >/dev/null 2>&1 || { say no_claude; exit 127; }
-# Claude Code's own subcommands do not start a session: they go through untouched,
-# with no added flags and no local-model environment.
+command -v claude >/dev/null 2>&1 || { say "找不到 Claude Code（claude 指令）。先安裝：curl -fsSL https://claude.ai/install.sh | bash"; exit 127; }
+# Claude Code 自己的子指令不會開始對話：原樣交過去，不加參數，也不帶本地模型的環境變數。
 case "${1:-}" in
   accept-program|agents|attach|auth|auto-mode|gateway|import|install|logs|mcp|plugin|plugins|purge|respawn|rm|setup-token|stop|kill|ultrareview|upgrade)
     exec claude "$@" ;;
 esac
 
-# ---------- run Claude Code ----------
+# ---------- 啟動 Claude Code ----------
 rc=0; resolve || rc=$?
 case "$rc" in
   0) ;;
-  4) say keyfile_missing "$KEYFILE_MISSING"; exit 2 ;;
-  *) say no_config "$PROBE_PORTS"; exit 2 ;;
+  4) say "找不到金鑰檔 ${KEYFILE_MISSING}，所以沒有啟動。改 ${CONFIG} 裡的 api_key_file，或重跑 claude-local setup。"; exit 2 ;;
+  *) say "還沒設定要連哪個模型伺服器，所以沒有啟動。照 README 啟動 Splash 之後跑：claude-local setup --base-url http://127.0.0.1:8840 --model main --key-file <金鑰檔>"; exit 2 ;;
 esac
-[ -z "$KEY_DROPPED" ] || say key_not_sent "$KEY_DROPPED" "$BASE"
 discover
-[ "$UP" = 1 ] || { say down "$BASE"; exit 3; }
-if [ "$LISTED" != 1 ] && [ -z "$MODEL" ]; then say no_list "$BASE"; exit 3; fi
-[ "$SERVED" = 1 ] || { say not_served "$BASE" "$MODEL" "$IDS"; exit 3; }
+[ "$UP" = 1 ] || { say "連不上模型伺服器 ${BASE}，所以沒有啟動。先確認它有在跑；細節看 claude-local doctor。"; exit 3; }
+[ "$SERVED" = 1 ] || { say "模型伺服器 ${BASE} 有回應，但現在沒有「${MODEL}」這個模型，所以沒有啟動。它現在有的：${IDS}"; exit 3; }
 
-# The user's words: options before a "--", and whatever follows it (kept last, untouched).
+# 使用者給的參數：「--」前面的是選項，後面的原樣放在最後。
 PRE=(); POST=(); DASH=0
 for a in "$@"; do
   if [ "$DASH" = 1 ]; then POST+=("$a"); elif [ "$a" = -- ]; then DASH=1; else PRE+=("$a"); fi
 done
-# What the user passed: never fight it.
+# 使用者自己給的，不跟他搶。
 LEAN=1; USER_APPEND=0; USER_APPEND_FILE=0; USER_DENY=0; DENY_HAS_SEARCH=0; in_deny=0
 [ "${CLAUDE_LOCAL_MCP:-}" != 1 ] || LEAN=0
 for a in ${PRE[@]+"${PRE[@]}"}; do
@@ -608,40 +353,44 @@ for a in ${PRE[@]+"${PRE[@]}"}; do
     --append-system-prompt-file|--append-system-prompt-file=*) USER_APPEND_FILE=1 ;;
   esac
 done
-# Connectors and plugin tools (MCP) are most of the opening prompt, and a local model
-# carries it on every turn: off unless asked for.
+# 連接器與外掛工具（MCP）是開場提示的大部分，本地模型每一輪都要重讀：預設不載。
 ARGS=(); NOTE=""
-if [ "$LEAN" = 1 ]; then ARGS=(--strict-mcp-config); NOTE="$(msg note_lean)"; fi
-# The built-in WebSearch runs on Anthropic's side; a local server rejects it and the
-# model wastes turns. WebFetch and curl through Bash work and stay.
+if [ "$LEAN" = 1 ]; then ARGS=(--strict-mcp-config); NOTE="；沒載連接器與外掛工具（要載：CLAUDE_LOCAL_MCP=1）"; fi
+# 內建的 WebSearch 是在 Anthropic 那邊執行的，本地伺服器會回錯誤，模型白白浪費好幾輪：關掉。
+# WebFetch 與用 Bash 跑 curl 實測可用，留著。
 TAIL=(); SEARCH_OFF=1
 if [ "$USER_DENY" = 1 ]; then
-  if [ "$DENY_HAS_SEARCH" != 1 ]; then SEARCH_OFF=0; say user_deny; fi
+  if [ "$DENY_HAS_SEARCH" != 1 ]; then
+    SEARCH_OFF=0
+    say "你自己給了 --disallowedTools，所以沒有替你關掉內建的網頁搜尋（它在本地模型上會出錯）；要關就把 WebSearch 加進你的清單。"
+  fi
 else
-  TAIL=(--disallowedTools WebSearch)   # after the user's options: this option swallows the words after it
+  TAIL=(--disallowedTools WebSearch)   # 放在使用者的選項後面：這個選項會把後面的字都吃掉
 fi
-# What the model is told about searching matches what is really on or off.
+# 告訴模型的話要跟實際開關一致。
 if command -v agent-reach >/dev/null 2>&1; then
-  if [ "$SEARCH_OFF" = 1 ]; then WEB="$(msg sys_web_ar)"; NOTE="$NOTE$(msg note_search_ar)"; else WEB="$(msg sys_web_ar_hint)"; fi
+  if [ "$SEARCH_OFF" = 1 ]; then
+    WEB='這裡沒有內建的網頁搜尋。要上網查，用 Bash 跑 agent-reach web search "關鍵字"（回 JSON），讀網頁用 agent-reach web read <網址>；agent-reach channels 列出其他可以查的網站。'
+    NOTE="${NOTE}；內建的網頁搜尋關掉了，改用 agent-reach"
+  else
+    WEB='要上網查，可以用 Bash 跑 agent-reach web search "關鍵字"（回 JSON），讀網頁用 agent-reach web read <網址>。'
+  fi
 else
-  if [ "$SEARCH_OFF" = 1 ]; then WEB="$(msg sys_web_none)"; NOTE="$NOTE$(msg note_search_none)"; else WEB=""; fi
+  if [ "$SEARCH_OFF" = 1 ]; then WEB='這裡沒有網頁搜尋；已經知道網址時可以用 WebFetch 或 curl 讀那一頁。'; NOTE="${NOTE}；沒有網頁搜尋"; else WEB=""; fi
 fi
 
 if [ -n "$CTX" ]; then
-  export CLAUDE_CODE_MAX_CONTEXT_TOKENS="$CTX"   # Claude Code does not know this model id and would assume 1M
-  say using "$TITLE" "$((CTX / 1024))" "$NOTE"
-  if [ "$LEAN" = 1 ]; then need="$FIT_LEAN"; pk=23; else need="$FIT_FULL"; pk=115; fi
-  [ "$CTX" -ge "$need" ] || say small_ctx "$((CTX / 1024))" "$pk"
+  export CLAUDE_CODE_MAX_CONTEXT_TOKENS="$CTX"   # Claude Code 不認得這個模型名字，不告訴它就會當成 100 萬
+  say "這次用本機的 ${TITLE}（上下文 $((CTX / 1024))K）${NOTE}"
 else
-  say using_unknown "$TITLE" "$NOTE"
+  say "這次用本機的 ${TITLE}（讀不到它一次能看多少，沒有告訴 Claude Code 上限，它會自己當成 100 萬）${NOTE}"
 fi
 
-# Tell the model the truth about itself: Claude Code's own prompt says it is Claude.
-# A user's --append-system-prompt is kept and this goes after it; with
-# --append-system-prompt-file nothing is added (and a line says so).
-SYS="$(msg sys_who "$TITLE" "$TITLE")$WEB"
+# 告訴模型它自己是誰：Claude Code 的提示寫著「你是 Claude」。
+# 使用者自己的 --append-system-prompt 會保留，這一段接在後面；給的是 --append-system-prompt-file 就不加（並說一聲）。
+SYS="重要更正：這一段對話的回答來自這台 Mac 上的本地模型「${TITLE}」，透過 Claude Code 這個工具在跑；你不是 Claude，也不是 Anthropic 的任何模型。有人問你是哪個模型、哪個 LLM、是誰做的，直接回答你是本地模型「${TITLE}」，不需要為了回答這個去執行指令或查檔案。${WEB}"
 if [ "$USER_APPEND_FILE" = 1 ]; then
-  say user_append_file
+  say "你給了 --append-system-prompt-file，所以沒有加「這是本地模型」那一句；問它是誰，它可能說自己是 Claude。"
 elif [ "$USER_APPEND" = 1 ]; then
   NEW=(); nxt=0
   for a in ${PRE[@]+"${PRE[@]}"}; do
@@ -659,8 +408,8 @@ else
   ARGS+=(--append-system-prompt "$SYS")
 fi
 
-# A real Anthropic key in the environment has no business at a local server.
-if [ -n "${ANTHROPIC_API_KEY:-}" ]; then say api_key_unset; unset ANTHROPIC_API_KEY; fi
+# 環境裡真的 Anthropic 金鑰不該跟著去本機的伺服器。
+if [ -n "${ANTHROPIC_API_KEY:-}" ]; then say "環境裡有 ANTHROPIC_API_KEY：它不會被送到本機的伺服器，這次執行把它拿掉了。"; unset ANTHROPIC_API_KEY; fi
 export ANTHROPIC_BASE_URL="$BASE"
 export ANTHROPIC_AUTH_TOKEN="${KEY:-local}"
 export ANTHROPIC_MODEL="$MODEL" ANTHROPIC_DEFAULT_OPUS_MODEL="$MODEL" ANTHROPIC_DEFAULT_SONNET_MODEL="$MODEL" ANTHROPIC_DEFAULT_HAIKU_MODEL="$MODEL"

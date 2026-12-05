@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""A tiny stand-in for a local model server, for the tests only.
+"""A tiny stand-in for Splash (or the author's gateway), for the tests only.
 
 usage: fake-server.py <state.json> <port-file>
 The state file is read on every request, so a test changes behaviour by rewriting it:
-  {"models": <body of /v1/models>, "props": <body of /props or null>,
-   "key": "<required key or empty>", "tools": true|false, "messages_status": 200,
+  {"models": <body of /v1/models>, "key": "<required key or empty>", "tools": true|false, "messages_status": 200,
    "delay": <seconds to wait before answering /v1/messages>}
 """
 import json, sys, time
@@ -41,8 +40,6 @@ class H(BaseHTTPRequestHandler):
             return self.send(401, {"error": "bad key"})
         if self.path == "/v1/models":
             return self.send(200, st.get("models", {"data": []}))
-        if self.path == "/props" and st.get("props") is not None:
-            return self.send(200, st["props"])
         self.send(404, {"error": "not found"})
 
     def do_POST(self):
